@@ -72,8 +72,10 @@ async def translate_to_english(parsed_content: dict) -> dict:
     if not content_to_translate.strip():
         return parsed_content
 
-    # Preserve original text BEFORE translation
+    # Preserve original text and tables BEFORE translation
     metadata["text_original"] = text
+    if tables:
+        metadata["tables_original"] = tables
 
     # Translation with retry
     for attempt in range(3):

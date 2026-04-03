@@ -223,11 +223,54 @@ def generate_color_regions(
 
             # Assign a color per column (continuing from the header palette)
             col_color_start = color_idx
+
+            # Build a lookup for original Japanese column headers.
+            # Strategy: use tables_original (pre-translation tables from metadata)
+            # to map translated column keys → original Japanese column headers.
+            original_col_labels: dict[str, str] = {}
+
+            tables_original = metadata.get("tables_original") or []
+            if tables_original:
+                # Get the translated tables too for position-based mapping
+                tables_translated = metadata.get("tables_translated") or []
+                # If translated tables aren't stored separately, try to infer from line_items
+                if not tables_translated:
+                    # Build translated column order from line_items fields
+                    translated_keys_ordered = col_keys
+                    # Get original column headers from the first original table row
+                    original_headers: list[str] = []
+                    for tbl in tables_original:
+                        if isinstance(tbl, dict):
+                            if not original_headers:
+                                original_headers = list(tbl.keys())
+                            break
+                        elif isinstance(tbl, list) and len(tbl) > 0:
+                            if isinstance(tbl[0], dict):
+                                original_headers = list(tbl[0].keys())
+                            break
+
+                    # Map by position: original col i → translated col i
+                    for i, orig_hdr in enumerate(original_headers):
+                        if i < len(translated_keys_ordered):
+                            original_col_labels[translated_keys_ordered[i]] = orig_hdr
+
+            # Fallback: check raw_row keys from line_items
+            if not original_col_labels:
+                for item in line_items:
+                    raw_row = item.get("raw_row") or {}
+                    for raw_key in raw_row:
+                        slug = raw_key.replace(" ", "_").lower()
+                        if slug not in original_col_labels:
+                            original_col_labels[slug] = raw_key
+
             for i, ck in enumerate(col_keys):
                 cc = COLOR_PALETTE[(col_color_start + i) % len(COLOR_PALETTE)]
+                # Try to find the original Japanese label for this column
+                label_original = original_col_labels.get(ck, ck.replace("_", " ").title())
                 table_columns.append({
                     "column_key": ck,
                     "label": ck.replace("_", " ").title(),
+                    "label_original": label_original,
                     "color": cc,
                     "region": {
                         "page": 1,
@@ -242,11 +285,16 @@ def generate_color_regions(
             for item in line_items:
                 cells: list[dict[str, Any]] = []
                 fields = item.get("fields") or {}
+                raw_row = item.get("raw_row") or {}
                 for i, ck in enumerate(col_keys):
                     cc = COLOR_PALETTE[(col_color_start + i) % len(COLOR_PALETTE)]
+                    translated_value = str(fields.get(ck, ""))
+                    # Get the original (Japanese) value from raw_row
+                    original_value = str(raw_row.get(ck, ""))
                     cells.append({
                         "column_key": ck,
-                        "value": str(fields.get(ck, "")),
+                        "value": translated_value,
+                        "value_original": original_value,
                         "color": cc,
                     })
                 table_rows.append({

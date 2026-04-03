@@ -64,6 +64,7 @@ export type HeaderRegion = {
 export type TableColumn = {
   column_key: string;
   label: string;
+  label_original?: string;
   color: string;
   region: RegionRect;
 };
@@ -71,6 +72,7 @@ export type TableColumn = {
 export type TableCell = {
   column_key: string;
   value: string;
+  value_original?: string;
   color: string;
 };
 

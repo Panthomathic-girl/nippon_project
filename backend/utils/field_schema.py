@@ -490,12 +490,14 @@ async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_ty
 
     metadata = parsed_dict.get("metadata", {}) or {}
     extracted_json = metadata.get("extracted_json", {}) or {}
+    tables_original = metadata.get("tables_original") or []
     prompt_payload = {
         "file_type": file_type,
         "category": category,
         "text": (parsed_dict.get("text") or "")[:5000],
         "text_original": (metadata.get("text_original") or "")[:5000],
         "tables": parsed_dict.get("tables", [])[:10],
+        "tables_original": tables_original[:10],
         "vision_payload": extracted_json,
     }
 
@@ -514,6 +516,8 @@ Rules:
 - Put document-level extras that do not fit standard keys into dynamic_fields.
 - Do NOT put internal metadata keys (source, extraction_method, etc.) into dynamic_fields.
 - Keep line items separate in line_items.
+- In line_items "fields", put TRANSLATED ENGLISH values for ALL cell values. Transliterate ALL katakana product names to English (e.g., ファインウレタン → Fine Urethane, シリコンセラ → Silicone Cera). Do NOT leave ANY Japanese characters in "fields" values.
+- In line_items "raw_row", put the ORIGINAL JAPANESE values exactly as they appear in the source document.
 - Report ACTUAL confidence (50-100). Do NOT inflate.
 - Return ONLY valid JSON.
 
@@ -549,7 +553,7 @@ JSON format:
     {{
       "row_number": 1,
       "fields": {{"product_name": "Primer", "quantity": "12", "unit": "kg"}},
-      "raw_row": {{"product_name": "Primer", "quantity": "12", "unit": "kg"}},
+      "raw_row": {{"product_name": "プライマー", "quantity": "12", "unit": "kg"}},
       "confidence": 90,
       "source": "ai_schema"
     }}
@@ -761,6 +765,21 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
     dynamic_fields: list[dict[str, Any]] = []
     consumed_dynamic_keys: set[str] = set()
 
+    # ── Build lookup of original Japanese values from untranslated header fields ──
+    # This ensures "Original Fields" in the UI always show the original
+    # Japanese values, not the English translations.
+    original_jp_lookup: dict[str, Any] = {}
+    _original_header = extracted_json.get("header_fields", {})
+    if isinstance(_original_header, dict):
+        for _raw_key, _val in _flatten_dict(_original_header).items():
+            if _is_empty(_val):
+                continue
+            _leaf = _raw_key.split(".")[-1]
+            _std_key = _map_to_standard_key(_raw_key, category)
+            if _std_key:
+                original_jp_lookup[_std_key] = _val
+            original_jp_lookup[_slugify_key(_leaf)] = _val
+
     # Translated (English) sources FIRST, then original Japanese as fallback.
     # The first source to provide a value for a standard key wins.
     candidate_sources: list[tuple[str, Any]] = [
@@ -793,6 +812,7 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
                             base_confidence,
                             source_name,
                             source_key=leaf_key,
+                            original_value=original_jp_lookup.get(standard_key),
                         )
                     )
                 continue
@@ -812,6 +832,7 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
                     source_name,
                     is_dynamic=True,
                     source_key=leaf_key,
+                    original_value=original_jp_lookup.get(slug_key),
                 )
             )
             consumed_dynamic_keys.add(slug_key)
@@ -831,6 +852,7 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
                         max(base_confidence - 10, 1),
                         "regex_text",
                         source_key=key,
+                        original_value=original_jp_lookup.get(key),
                     )
                 )
 
@@ -866,10 +888,39 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
         if _slugify_key(field.get("key", "")) not in IGNORED_KEYS
     ]
 
-    if line_items:
+    # Merge line items with proper language separation:
+    # - fields: English (translated values for Translated Table)
+    # - raw_row: Japanese (original values for Original Table)
+    tables_original = metadata.get("tables_original") or []
+    _orig_rows: list[dict[str, Any]] = []
+    for tbl in tables_original:
+        if isinstance(tbl, dict):
+            _orig_rows.append(tbl)
+
+    if ai_line_items:
+        ai_deduped = _dedupe_line_items(ai_line_items)
+        if line_items:
+            line_items = _dedupe_line_items(line_items)
+            # Merge AI's properly separated fields (EN) and raw_row (JP)
+            for i, item in enumerate(line_items):
+                if i < len(ai_deduped):
+                    ai_item = ai_deduped[i]
+                    ai_fields = ai_item.get("fields", {})
+                    if ai_fields:
+                        item["fields"] = {str(k): _clean_value(v) for k, v in ai_fields.items() if not _is_empty(v)}
+                    ai_raw = ai_item.get("raw_row", {})
+                    if ai_raw:
+                        item["raw_row"] = ai_raw
+                elif i < len(_orig_rows):
+                    item["raw_row"] = _orig_rows[i]
+        else:
+            line_items = ai_deduped
+    elif line_items:
         line_items = _dedupe_line_items(line_items)
-    elif ai_line_items:
-        line_items = _dedupe_line_items(ai_line_items)
+        # Attach Japanese raw_row from tables_original
+        for i, item in enumerate(line_items):
+            if i < len(_orig_rows):
+                item["raw_row"] = _orig_rows[i]
 
     normalized_fields, dynamic_fields, line_items = _attach_source_regions(
         normalized_fields,
