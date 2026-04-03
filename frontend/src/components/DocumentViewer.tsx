@@ -84,7 +84,7 @@ export function DocumentViewer({
   const tableColumns: TableColumn[] = colorRegions?.table_columns ?? [];
 
   const hasAnyRegions = headerRegions.length > 0 || tableColumns.length > 0;
-  const [showGrids, setShowGrids] = useState(true);
+  const [showGrids, setShowGrids] = useState(false);
 
   return (
     <div className="overflow-auto rounded-[24px] bg-white p-4">

@@ -104,6 +104,7 @@ async def ingest_document(db: Session, file: UploadFile) -> DocumentUploadRespon
         parsed_dict["dynamic_fields"] = field_payload["dynamic_fields"]
         parsed_dict["field_schema"] = field_payload["field_schema"]
         parsed_dict["line_items"] = field_payload["line_items"]
+        parsed_dict["summary"] = field_payload.get("summary", "")
 
         metadata = parsed_dict.get("metadata", {}) or {}
         metadata["normalized_fields_count"] = len(field_payload["normalized_fields"])

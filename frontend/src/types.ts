@@ -118,6 +118,7 @@ export type RawContent = {
   confidence_score?: number;
   language?: string;
   color_regions?: ColorRegions;
+  summary?: string;
 };
 
 export type DocumentRecord = {

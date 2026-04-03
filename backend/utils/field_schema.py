@@ -35,6 +35,12 @@ IGNORED_KEYS = {
     "page_dimensions",
     "source_regions",
     "word_boxes",
+    "tables_original",
+    "tables_translated",
+    "fields",
+    "normalized",
+    "field_key",
+    "bounding_boxes",
 }
 
 STANDARD_FIELD_DEFS = {
@@ -557,7 +563,8 @@ JSON format:
       "confidence": 90,
       "source": "ai_schema"
     }}
-  ]
+  ],
+  "summary": "A concise 2-4 sentence English summary describing the document type, parties involved, key items, and purpose."
 }}
 
 Document content:
@@ -951,9 +958,18 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
             }
         )
 
+    # Extract summary from AI payload
+    summary = ai_payload.get("summary", "")
+    if not summary and parsed_dict.get("text"):
+        # Fallback: use first 300 chars of translated text as summary
+        summary = (parsed_dict["text"] or "")[:300].strip()
+        if len(parsed_dict.get("text", "")) > 300:
+            summary += "..."
+
     return {
         "normalized_fields": normalized_fields,
         "dynamic_fields": dynamic_fields,
         "field_schema": field_schema,
         "line_items": line_items,
+        "summary": summary,
     }

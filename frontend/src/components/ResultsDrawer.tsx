@@ -425,6 +425,18 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
                 </div>
               </div>
             ) : null}
+
+            {/* ── SUMMARY SECTION ──────────────────────────── */}
+            {document.raw_content?.summary ? (
+              <div className="mt-6 rounded-[20px] border border-[#25344C] bg-[#182233]/70 p-5">
+                <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
+                  Document Summary
+                </div>
+                <p className="text-sm leading-relaxed text-[#D4E0F0]">
+                  {document.raw_content.summary}
+                </p>
+              </div>
+            ) : null}
           </div>
         </div>
 
