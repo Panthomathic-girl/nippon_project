@@ -16,7 +16,7 @@ class Settings(BaseSettings):
 
     # AI API Keys
     GROQ_API_KEY: str = ""
-    GOOGLE_API_KEY: str = "AIzaSyCyePqnCReVGri4p64UuX47kHE1gsDPPeQ"
+    GOOGLE_API_KEY: str = "YOUR API KEY HERE"
     
     # Model Names (Centralized)
     GEMINI_VISION_MODEL: str = "gemini-2.5-pro"
