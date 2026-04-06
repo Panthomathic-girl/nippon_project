@@ -16,6 +16,12 @@ class Settings(BaseSettings):
 
     # AI API Keys
     GROQ_API_KEY: str = ""
+    GOOGLE_API_KEY: str = "AIzaSyCyePqnCReVGri4p64UuX47kHE1gsDPPeQ"
+    
+    # Model Names (Centralized)
+    GEMINI_VISION_MODEL: str = "gemini-2.5-pro"
+    GEMINI_TEXT_MODEL: str = "gemini-2.5-flash"
+    GEMINI_TRANSLATION_MODEL: str = "gemini-2.5-pro"
 
     model_config = SettingsConfigDict(env_file=".env", case_sensitive=True)
 

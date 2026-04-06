@@ -7,10 +7,12 @@ Key improvements:
 3. Handwritten document detection and enhanced processing
 4. No artificial confidence boosting
 5. Domain glossary for accurate character recognition
+6. Uses response_mime_type for reliable JSON output
 """
 
 import io
 from PIL import Image
+from google import genai
 from groq import Groq
 from config import settings
 from data_ingestion.schemas import ParsedContent
@@ -27,14 +29,19 @@ from utils.glossary import build_glossary_prompt_section
 
 class ImageParser(BaseParser):
     def __init__(self):
-        if settings.GROQ_API_KEY:
-            self.client = Groq(api_key=settings.GROQ_API_KEY)
+        if settings.GOOGLE_API_KEY:
+            self.client = genai.Client(api_key=settings.GOOGLE_API_KEY)
         else:
             self.client = None
 
+        if settings.GROQ_API_KEY:
+            self.groq_client = Groq(api_key=settings.GROQ_API_KEY)
+        else:
+            self.groq_client = None
+
     async def parse(self, file_path: str) -> ParsedContent:
         if not self.client:
-            return ParsedContent(text="GROQ_API_KEY is missing.", language="und", confidence_score=0)
+            return ParsedContent(text="GOOGLE_API_KEY or GEMINI_VISION_MODEL is missing.", language="und", confidence_score=0)
 
         try:
             with open(file_path, "rb") as f:
@@ -70,7 +77,7 @@ class ImageParser(BaseParser):
             ]
 
             # OCR + Structure in ORIGINAL language
-            data = await self._ocr_with_retry(image_b64, mime, is_handwritten)
+            data = await self._ocr_with_retry(processed_bytes, mime, is_handwritten)
 
             if not data:
                 return ParsedContent(
@@ -97,7 +104,7 @@ class ImageParser(BaseParser):
                 source_regions=source_regions,
                 metadata={
                     "source": "ImageParser",
-                    "extraction_method": "vision_ai_ocr",
+                    "extraction_method": f"{settings.GEMINI_VISION_MODEL}_ocr",
                     "document_type": data.get("document_type", "unknown"),
                     "supplier": header_fields.get("supplier", ""),
                     "date": header_fields.get("date_1_value", ""),
@@ -128,36 +135,54 @@ class ImageParser(BaseParser):
             )
 
     async def _ocr_with_retry(
-        self, image_b64: str, mime: str, is_handwritten: bool, max_retries: int = 2
+        self, image_bytes: bytes, mime: str, is_handwritten: bool, max_retries: int = 3
     ) -> dict:
-        """OCR with retry on parse failure."""
+        """OCR with retry on parse failure. Tries JSON mode first, then plain text mode."""
         for attempt in range(max_retries + 1):
             prompt = self._build_ocr_prompt(is_handwritten, attempt > 0)
+            use_json_mode = attempt < 2  # First 2 attempts use JSON mode, then fall back
 
             try:
-                response = self.client.chat.completions.create(
-                    model="meta-llama/llama-4-scout-17b-16e-instruct",
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": prompt},
-                                {
-                                    "type": "image_url",
-                                    "image_url": {"url": f"data:{mime};base64,{image_b64}"},
-                                },
-                            ],
-                        }
-                    ],
-                    temperature=0.02,
-                    max_completion_tokens=4096,
+                img = Image.open(io.BytesIO(image_bytes))
+
+                config_params = {
+                    "temperature": 0.0,
+                    "max_output_tokens": 16384,
+                }
+
+                # Use JSON response mode for reliable parsing
+                if use_json_mode:
+                    config_params["response_mime_type"] = "application/json"
+
+                response = await self.client.aio.models.generate_content(
+                    model=settings.GEMINI_VISION_MODEL,
+                    contents=[prompt, img],
+                    config=genai.types.GenerateContentConfig(**config_params)
                 )
 
-                raw = response.choices[0].message.content
+                # Handle potential None response
+                raw = None
+                try:
+                    raw = response.text
+                except (ValueError, AttributeError):
+                    # Some models return no text (e.g., safety filters)
+                    if hasattr(response, 'candidates') and response.candidates:
+                        for part in response.candidates[0].content.parts:
+                            if hasattr(part, 'text') and part.text:
+                                raw = part.text
+                                break
+
+                if not raw:
+                    print(f"  ⚠️ Image attempt {attempt + 1}: Empty response from model")
+                    continue
+
                 data = extract_json_from_response(raw)
 
                 if not data:
-                    print(f"  ⚠️ Image attempt {attempt + 1}: JSON parse failed, retrying...")
+                    # Log first 500 chars of raw response for debugging
+                    preview = raw[:500].replace('\n', '\\n')
+                    print(f"  ⚠️ Image attempt {attempt + 1}: JSON parse failed")
+                    print(f"     Raw response preview: {preview}")
                     continue
 
                 conf = data.get("confidence_score", 70)
@@ -169,7 +194,37 @@ class ImageParser(BaseParser):
                 return data
 
             except Exception as e:
-                print(f"  ❌ Attempt {attempt + 1} error: {str(e)}")
+                error_msg = str(e)
+                print(f"  ❌ Attempt {attempt + 1} error: {error_msg}")
+
+                # If JSON mode is not supported for this model, retry without it
+                if "response_mime_type" in error_msg.lower() or "json" in error_msg.lower():
+                    print(f"     JSON mode not supported, falling back to text mode...")
+                    use_json_mode = False
+                    # Retry this attempt without JSON mode
+                    try:
+                        img = Image.open(io.BytesIO(image_bytes))
+                        response = await self.client.aio.models.generate_content(
+                            model=settings.GEMINI_VISION_MODEL,
+                            contents=[prompt, img],
+                            config=genai.types.GenerateContentConfig(
+                                temperature=0.0,
+                                max_output_tokens=16384,
+                            )
+                        )
+                        raw = response.text if response.text else None
+                        if raw:
+                            data = extract_json_from_response(raw)
+                            if data:
+                                conf = data.get("confidence_score", 70)
+                                if isinstance(conf, float) and conf <= 1.0:
+                                    conf = int(conf * 100)
+                                data["confidence_score"] = max(1, min(100, int(conf)))
+                                print(f"  ✅ Image OCR (text mode): confidence {data['confidence_score']}% (attempt {attempt + 1})")
+                                return data
+                    except Exception as fallback_err:
+                        print(f"  ❌ Text mode fallback also failed: {str(fallback_err)}")
+
                 if attempt == max_retries:
                     return None
 
@@ -211,10 +266,10 @@ CRITICAL RULES:
 
 {glossary}
 
-RETURN ONLY A SINGLE RAW JSON OBJECT. No markdown. No code blocks.
+Return a JSON object with this structure:
 
 {{"text_original": "Complete verbatim transcription in original language",
-"document_type": "purchase_order" or "invoice" or "delivery_note" or "quotation" or "other",
+"document_type": "purchase_order or invoice or delivery_note or quotation or other",
 "header_fields": {{
   "document_number": "exact number",
   "document_title": "exact title as written",

@@ -10,6 +10,7 @@ Key improvements:
 """
 
 import re
+from google import genai
 from groq import Groq
 from config import settings
 from utils.json_extractor import extract_json_from_response
@@ -37,9 +38,9 @@ INVOICE_SIGNALS_EN = [
 ]
 
 
-def get_groq_client():
-    if settings.GROQ_API_KEY:
-        return Groq(api_key=settings.GROQ_API_KEY)
+def get_gemini_client():
+    if settings.GOOGLE_API_KEY:
+        return genai.Client(api_key=settings.GOOGLE_API_KEY)
     return None
 
 
@@ -161,11 +162,11 @@ async def classify_document(
         return keyword_result
 
     # Stage 2: LLM classification for ambiguous cases
-    client = get_groq_client()
+    client = get_gemini_client()
     if not client:
         if keyword_result:
             return keyword_result
-        return {"category": "others", "confidence": 50, "reason": "No API key and no keyword match"}
+        return {"category": "others", "confidence": 50, "reason": "No GOOGLE_API_KEY and no keyword match"}
 
     import json
     table_text = ""
@@ -211,18 +212,50 @@ DOCUMENT TEXT:
 {original_text}
 {table_text}
 
-RETURN ONLY RAW JSON. No markdown. No code blocks.
-{{"category": "purchase_order" or "invoice" or "others", "confidence": 85, "reason": "brief explanation"}}"""
+RETURN ONLY RAW JSON with this structure:
+{"category": "purchase_order or invoice or others", "confidence": 85, "reason": "brief explanation"}"""
 
         try:
-            response = client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.0,
-                max_completion_tokens=200,
-            )
+            config_params = {
+                "temperature": 0.0,
+                "max_output_tokens": 500,
+                "response_mime_type": "application/json",
+            }
 
-            raw = response.choices[0].message.content
+            try:
+                response = await client.aio.models.generate_content(
+                    model=settings.GEMINI_TEXT_MODEL,
+                    contents=prompt,
+                    config=genai.types.GenerateContentConfig(**config_params)
+                )
+            except Exception as json_mode_err:
+                if "response_mime_type" in str(json_mode_err).lower() or "json" in str(json_mode_err).lower():
+                    response = await client.aio.models.generate_content(
+                        model=settings.GEMINI_TEXT_MODEL,
+                        contents=prompt,
+                        config=genai.types.GenerateContentConfig(
+                            temperature=0.0,
+                            max_output_tokens=500,
+                        )
+                    )
+                else:
+                    raise json_mode_err
+
+            # Handle potential None response
+            raw = None
+            try:
+                raw = response.text
+            except (ValueError, AttributeError):
+                if hasattr(response, 'candidates') and response.candidates:
+                    for part in response.candidates[0].content.parts:
+                        if hasattr(part, 'text') and part.text:
+                            raw = part.text
+                            break
+
+            if not raw:
+                print(f"  ⚠️ Classification attempt {attempt + 1}: Empty response")
+                continue
+
             data = extract_json_from_response(raw)
 
             if not data:

@@ -10,6 +10,7 @@ Key improvements:
 """
 
 import json
+from google import genai
 from groq import Groq
 from config import settings
 from utils.json_extractor import extract_json_from_response
@@ -20,9 +21,9 @@ from utils.glossary import (
 )
 
 
-def get_groq_client():
-    if settings.GROQ_API_KEY:
-        return Groq(api_key=settings.GROQ_API_KEY)
+def get_gemini_client():
+    if settings.GOOGLE_API_KEY:
+        return genai.Client(api_key=settings.GOOGLE_API_KEY)
     return None
 
 
@@ -33,10 +34,10 @@ async def translate_to_english(parsed_content: dict) -> dict:
     Now handles ALL document types including scanned PDFs 
     (which were previously skipped because Vision did inline translation).
     """
-    client = get_groq_client()
+    client = get_gemini_client()
     if not client:
         metadata = parsed_content.get("metadata", {}) or {}
-        metadata["translation_error"] = "GROQ_API_KEY missing"
+        metadata["translation_error"] = "GOOGLE_API_KEY missing"
         parsed_content["metadata"] = metadata
         return parsed_content
 
@@ -155,7 +156,7 @@ TRANSLATION RULES:
 7. Translate table/line item data row by row — do NOT skip any rows.
 8. If content is already in English, return it unchanged with is_already_english=true.
 
-RETURN ONLY A SINGLE RAW JSON OBJECT. No markdown. No code blocks.
+RETURN ONLY A SINGLE JSON OBJECT with this structure:
 
 {{"text_en": "Complete English translation of the text section",
 "tables_en": [translated table/line item rows preserving structure],
@@ -169,15 +170,54 @@ CONTENT TO TRANSLATE:
 {content}"""
 
     try:
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.02 if is_retry else 0.05,
-            max_completion_tokens=4096,
-        )
+        config_params = {
+            "temperature": 0.02 if is_retry else 0.05,
+            "max_output_tokens": 16384,
+            "response_mime_type": "application/json",
+        }
 
-        raw = response.choices[0].message.content
-        return extract_json_from_response(raw)
+        try:
+            response = await client.aio.models.generate_content(
+                model=settings.GEMINI_TRANSLATION_MODEL,
+                contents=prompt,
+                config=genai.types.GenerateContentConfig(**config_params)
+            )
+        except Exception as json_mode_err:
+            # Fallback: if response_mime_type isn't supported, try without it
+            if "response_mime_type" in str(json_mode_err).lower() or "json" in str(json_mode_err).lower():
+                print(f"  ⚠️ Translation JSON mode not supported, using text mode")
+                response = await client.aio.models.generate_content(
+                    model=settings.GEMINI_TRANSLATION_MODEL,
+                    contents=prompt,
+                    config=genai.types.GenerateContentConfig(
+                        temperature=0.02 if is_retry else 0.05,
+                        max_output_tokens=16384,
+                    )
+                )
+            else:
+                raise json_mode_err
+
+        # Handle potential None response
+        raw = None
+        try:
+            raw = response.text
+        except (ValueError, AttributeError):
+            if hasattr(response, 'candidates') and response.candidates:
+                for part in response.candidates[0].content.parts:
+                    if hasattr(part, 'text') and part.text:
+                        raw = part.text
+                        break
+
+        if not raw:
+            print(f"  ⚠️ Translation: Empty response from model")
+            return None
+
+        result = extract_json_from_response(raw)
+        if not result:
+            preview = raw[:500].replace('\n', '\\n')
+            print(f"  ⚠️ Translation: JSON parse failed")
+            print(f"     Raw response preview: {preview}")
+        return result
 
     except Exception as e:
         print(f"  ❌ Translation error: {str(e)}")

@@ -1,9 +1,8 @@
 import json
 import re
 from typing import Any
-
+from google import genai
 from groq import Groq
-
 from config import settings
 from utils.json_extractor import extract_json_from_response
 from utils.glossary import build_glossary_prompt_section, apply_glossary_to_text
@@ -90,9 +89,9 @@ FIELD_ALIASES = {
 }
 
 
-def _get_groq_client() -> Groq | None:
-    if settings.GROQ_API_KEY:
-        return Groq(api_key=settings.GROQ_API_KEY)
+def _get_gemini_client():
+    if settings.GOOGLE_API_KEY:
+        return genai.Client(api_key=settings.GOOGLE_API_KEY)
     return None
 
 
@@ -490,7 +489,7 @@ def _extract_regex_fields(text: str, category: str) -> dict[str, Any]:
 
 
 async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_type: str) -> dict[str, Any]:
-    client = _get_groq_client()
+    client = _get_gemini_client()
     if not client:
         return {}
 
@@ -571,14 +570,55 @@ Document content:
 {json.dumps(prompt_payload, ensure_ascii=False)}"""
 
     try:
-        response = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.1,
-            max_completion_tokens=3000,
-        )
-        return extract_json_from_response(response.choices[0].message.content)
-    except Exception:
+        config_params = {
+            "temperature": 0.1,
+            "max_output_tokens": 16384,
+            "response_mime_type": "application/json",
+        }
+
+        try:
+            response = await client.aio.models.generate_content(
+                model=settings.GEMINI_TEXT_MODEL,
+                contents=prompt,
+                config=genai.types.GenerateContentConfig(**config_params)
+            )
+        except Exception as json_mode_err:
+            if "response_mime_type" in str(json_mode_err).lower() or "json" in str(json_mode_err).lower():
+                print(f"  ⚠️ Field schema JSON mode not supported, using text mode")
+                response = await client.aio.models.generate_content(
+                    model=settings.GEMINI_TEXT_MODEL,
+                    contents=prompt,
+                    config=genai.types.GenerateContentConfig(
+                        temperature=0.1,
+                        max_output_tokens=16384,
+                    )
+                )
+            else:
+                raise json_mode_err
+
+        # Handle potential None response
+        raw = None
+        try:
+            raw = response.text
+        except (ValueError, AttributeError):
+            if hasattr(response, 'candidates') and response.candidates:
+                for part in response.candidates[0].content.parts:
+                    if hasattr(part, 'text') and part.text:
+                        raw = part.text
+                        break
+
+        if not raw:
+            print(f"  ⚠️ Field schema: Empty response from model")
+            return {}
+
+        result = extract_json_from_response(raw)
+        if not result:
+            preview = raw[:500].replace('\n', '\\n')
+            print(f"  ⚠️ Field schema: JSON parse failed")
+            print(f"     Raw response preview: {preview}")
+        return result or {}
+    except Exception as e:
+        print(f"  ❌ Field schema extraction error: {str(e)}")
         return {}
 
 
