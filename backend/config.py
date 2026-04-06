@@ -1,29 +1,31 @@
 import os
-from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import List
+from dotenv import load_dotenv
 
-class Settings(BaseSettings):
-    PROJECT_NAME: str = "Nippon AI Document Processing"
-    API_V1_STR: str = "/api/v1"
+# Load .env file
+load_dotenv()
+
+
+class Settings:
+    PROJECT_NAME = "Nippon AI Document Processing"
+    API_V1_STR = "/api/v1"
 
     # File Storage
-    UPLOAD_DIR: str = "uploads"
-    MAX_UPLOAD_SIZE: int = 10 * 1024 * 1024  # 10 MB
-    ALLOWED_EXTENSIONS: List[str] = ["pdf", "xlsx", "xls", "docx", "xml", "csv", "jpg", "jpeg", "png", "tiff"]
+    UPLOAD_DIR = "uploads"
+    MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
+    ALLOWED_EXTENSIONS = ["pdf", "xlsx", "xls", "docx", "xml", "csv", "jpg", "jpeg", "png", "tiff"]
 
     # Database
-    DATABASE_URL: str = "postgresql+psycopg2://shalini@localhost:5432/nippon_ai"
+    DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://shalini@localhost:5432/nippon_ai")
 
-    # AI API Keys
-    GROQ_API_KEY: str = ""
-    GOOGLE_API_KEY: str = "AIzaSyCyePqnCReVGri4p64UuX47kHE1gsDPPeQ"
-    
-    # Model Names (Centralized)
-    GEMINI_VISION_MODEL: str = "gemini-2.5-pro"
-    GEMINI_TEXT_MODEL: str = "gemini-2.5-flash"
-    GEMINI_TRANSLATION_MODEL: str = "gemini-2.5-pro"
+    # AI API Keys (from .env only)
+    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+    GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
 
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=True)
+    # Model Names (Centralized — not in .env)
+    GEMINI_VISION_MODEL = "gemini-2.5-pro"
+    GEMINI_TEXT_MODEL = "gemini-2.5-flash"
+    GEMINI_TRANSLATION_MODEL = "gemini-2.5-pro"
+
 
 settings = Settings()
 
