@@ -1,11 +1,12 @@
 import { CheckCircle2, FileUp, LoaderCircle, ShieldCheck, Sparkles } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useCallback } from "react";
 import { api } from "./lib/api";
 import { formatCategory } from "./lib/utils";
 import type { DocumentRecord, PendingUpload } from "./types";
 import { DocumentRow, PendingDocumentRow } from "./components/DocumentRow";
 import { ResultsDrawer } from "./components/ResultsDrawer";
 import { UploadDropzone } from "./components/UploadDropzone";
+import { Sidebar } from "./components/Sidebar";
 
 function uid() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
@@ -18,6 +19,9 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  const toggleSidebar = useCallback(() => setSidebarOpen((prev) => !prev), []);
 
   const refreshDocuments = async (focusId?: string) => {
     setRefreshing(true);
@@ -138,105 +142,115 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen px-6 py-6 lg:px-10">
-      <div className="mx-auto max-w-[1440px]">
-        <header className="mb-8 flex flex-col gap-4 rounded-[28px] border border-[#23324B] bg-[#121B2A]/90 px-6 py-4 shadow-panel lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-3">
-            <div className="rounded-xl border border-[#2D3D59] bg-[#1B2638] p-2.5">
-              <FileUp className="h-5 w-5 text-[#8BA5CC]" />
-            </div>
-            <div className="text-2xl font-semibold text-ink">AI Document Processing</div>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="inline-flex items-center gap-2 rounded-full border border-[#234C46] bg-[#14342F] px-4 py-2 text-sm text-[#69D5B8]">
-              <ShieldCheck className="h-4 w-4" />
-              All Systems Operational
-            </div>
-            <button className="rounded-2xl border border-[#2D3D59] px-4 py-3 text-sm text-ink">Export Report</button>
-            <button className="rounded-2xl bg-gradient-to-r from-[#5A9BFF] to-[#62D3C0] px-5 py-3 text-sm font-semibold text-white">
-              Process Document
-            </button>
-          </div>
-        </header>
+    <div className="flex min-h-screen">
+      {/* Sidebar */}
+      <Sidebar isOpen={sidebarOpen} onToggle={toggleSidebar} />
 
-        <section className="rounded-[32px] border border-[#23324B] bg-[#121B2A]/70 p-8 shadow-panel">
-          <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-            <div>
-              <h1 className="text-[2rem] font-semibold text-ink">Document Processing</h1>
-              <p className="mt-2 text-lg text-mist">
-                Upload documents, use camera capture, or drag & drop. Japanese documents are auto-translated to English.
-              </p>
-            </div>
-            <div className="flex items-center gap-3 text-sm">
-              <span className="rounded-full border border-[#5D4D1C] bg-[#3B2E11] px-4 py-2 text-[#F4B043]">
-                {stats.pending} pending
-              </span>
-              <span className="rounded-full border border-[#234C46] bg-[#14342F] px-4 py-2 text-[#69D5B8]">
-                {stats.done} done
-              </span>
-            </div>
-          </div>
-
-          <UploadDropzone onFilesSelected={handleFilesSelected} />
-
-          <div className="mt-8 space-y-4">
-            {pendingUploads.map((item) => (
-              <PendingDocumentRow
-                key={item.id}
-                item={item}
-                onTypeChange={handleTypeChange}
-                onProcess={handleProcess}
-                onRemove={handleRemovePending}
-              />
-            ))}
-
-            {loading ? (
-              <div className="flex items-center gap-3 rounded-[24px] border border-[#24334A] bg-[#182233]/90 p-6 text-mist">
-                <LoaderCircle className="h-5 w-5 animate-spin" />
-                Loading uploaded documents…
-              </div>
-            ) : (
-              documents.map((document) => (
-                <DocumentRow
-                  key={document.id}
-                  document={document}
-                  highlighted={activeDocument?.id === document.id}
-                  onView={openDocument}
-                  onDelete={handleDeleteDocument}
-                />
-              ))
-            )}
-          </div>
-        </section>
-
-        {refreshing ? (
-          <div className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 rounded-full border border-[#2D3D59] bg-[#121B2A]/90 px-4 py-2 text-sm text-[#9EB3D1]">
-            Refreshing document list…
-          </div>
-        ) : null}
-
-        {toast ? (
-          <div className="fixed bottom-6 right-6 rounded-2xl border border-[#2D3D59] bg-[#182233] px-4 py-3 text-sm text-ink shadow-panel">
+      {/* Main content — shifts right when sidebar is open */}
+      <div
+        className="flex-1 min-w-0 px-6 py-6 pl-14 lg:px-10 transition-all duration-300 ease-in-out"
+        style={{ marginLeft: sidebarOpen ? 260 : 0 }}
+      >
+        <div className="mx-auto max-w-[1440px]">
+          <header className="mb-8 flex flex-col gap-4 rounded-[28px] border border-[#23324B] bg-[#121B2A]/90 px-6 py-4 shadow-panel lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-center gap-3">
-              <CheckCircle2 className="h-4 w-4 text-[#69D5B8]" />
-              <span>{toast}</span>
+              <div className="rounded-xl border border-[#2D3D59] bg-[#1B2638] p-2.5">
+                <FileUp className="h-5 w-5 text-[#8BA5CC]" />
+              </div>
+              <div className="text-2xl font-semibold text-ink">AI Document Processing</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex items-center gap-2 rounded-full border border-[#234C46] bg-[#14342F] px-4 py-2 text-sm text-[#69D5B8]">
+                <ShieldCheck className="h-4 w-4" />
+                All Systems Operational
+              </div>
+              <button className="rounded-2xl border border-[#2D3D59] px-4 py-3 text-sm text-ink">Export Report</button>
+              <button className="rounded-2xl bg-gradient-to-r from-[#5A9BFF] to-[#62D3C0] px-5 py-3 text-sm font-semibold text-white">
+                Process Document
+              </button>
+            </div>
+          </header>
+
+          <section className="rounded-[32px] border border-[#23324B] bg-[#121B2A]/70 p-8 shadow-panel">
+            <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <h1 className="text-[2rem] font-semibold text-ink">Document Processing</h1>
+                <p className="mt-2 text-lg text-mist">
+                  Upload documents, use camera capture, or drag & drop. Japanese documents are auto-translated to English.
+                </p>
+              </div>
+              <div className="flex items-center gap-3 text-sm">
+                <span className="rounded-full border border-[#5D4D1C] bg-[#3B2E11] px-4 py-2 text-[#F4B043]">
+                  {stats.pending} pending
+                </span>
+                <span className="rounded-full border border-[#234C46] bg-[#14342F] px-4 py-2 text-[#69D5B8]">
+                  {stats.done} done
+                </span>
+              </div>
+            </div>
+
+            <UploadDropzone onFilesSelected={handleFilesSelected} />
+
+            <div className="mt-8 space-y-4">
+              {pendingUploads.map((item) => (
+                <PendingDocumentRow
+                  key={item.id}
+                  item={item}
+                  onTypeChange={handleTypeChange}
+                  onProcess={handleProcess}
+                  onRemove={handleRemovePending}
+                />
+              ))}
+
+              {loading ? (
+                <div className="flex items-center gap-3 rounded-[24px] border border-[#24334A] bg-[#182233]/90 p-6 text-mist">
+                  <LoaderCircle className="h-5 w-5 animate-spin" />
+                  Loading uploaded documents…
+                </div>
+              ) : (
+                documents.map((document) => (
+                  <DocumentRow
+                    key={document.id}
+                    document={document}
+                    highlighted={activeDocument?.id === document.id}
+                    onView={openDocument}
+                    onDelete={handleDeleteDocument}
+                  />
+                ))
+              )}
+            </div>
+          </section>
+
+          {refreshing ? (
+            <div className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 rounded-full border border-[#2D3D59] bg-[#121B2A]/90 px-4 py-2 text-sm text-[#9EB3D1]">
+              Refreshing document list…
+            </div>
+          ) : null}
+
+          {toast ? (
+            <div className="fixed bottom-6 right-6 rounded-2xl border border-[#2D3D59] bg-[#182233] px-4 py-3 text-sm text-ink shadow-panel">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="h-4 w-4 text-[#69D5B8]" />
+                <span>{toast}</span>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="fixed bottom-24 right-6 hidden rounded-2xl border border-[#2D3D59] bg-[#182233] px-4 py-3 text-sm text-ink shadow-panel lg:block">
+            <div className="flex items-center gap-3">
+              <Sparkles className="h-4 w-4 text-[#69D5B8]" />
+              <span>{pendingUploads.length ? `${pendingUploads.length} file(s) uploaded — select document type and click Process` : "Ready for document intake"}</span>
             </div>
           </div>
-        ) : null}
 
-        <div className="fixed bottom-24 right-6 hidden rounded-2xl border border-[#2D3D59] bg-[#182233] px-4 py-3 text-sm text-ink shadow-panel lg:block">
-          <div className="flex items-center gap-3">
-            <Sparkles className="h-4 w-4 text-[#69D5B8]" />
-            <span>{pendingUploads.length ? `${pendingUploads.length} file(s) uploaded — select document type and click Process` : "Ready for document intake"}</span>
-          </div>
+          <ResultsDrawer
+            document={activeDocument}
+            onClose={() => setActiveDocument(null)}
+            onRefresh={refreshDocuments}
+          />
         </div>
-
-        <ResultsDrawer
-          document={activeDocument}
-          onClose={() => setActiveDocument(null)}
-          onRefresh={refreshDocuments}
-        />
       </div>
     </div>
   );
 }
+
