@@ -24,11 +24,12 @@ from data_ingestion.parsers.parser_factory import get_parser
 from uuid import UUID
 
 
-async def ingest_document(db: Session, file: UploadFile) -> DocumentUploadResponse:
+async def ingest_document(db: Session, file: UploadFile, target_language: str = "English") -> DocumentUploadResponse:
     """
     Pipeline: 1. Validate → 2. Save → 3. Parse/OCR → 4. Translate → 5. Classify → 6. Field Schema → 7. Store
     
     Key change: Translation now runs for ALL file types (Vision AI no longer translates inline).
+    target_language: The language to translate into (default: "English").
     """
     ext = validate_file(file)
     file_path = await save_upload(file)
@@ -68,7 +69,7 @@ async def ingest_document(db: Session, file: UploadFile) -> DocumentUploadRespon
         # - Digital PDFs, Word, Excel, XML: text is in original language → translate
         # - Scanned PDFs, Images: Vision OCR now returns original language → translate
         # The translator checks 'is_already_english' and skips if content is already English.
-        parsed_dict = await translate_to_english(parsed_dict)
+        parsed_dict = await translate_to_english(parsed_dict, target_language=target_language)
 
         # ── Step 5: Classify the document ──
         text_for_classification = parsed_dict.get("text", "") or ""
@@ -95,7 +96,7 @@ async def ingest_document(db: Session, file: UploadFile) -> DocumentUploadRespon
         print(f"  📋 Category: {category} (confidence: {classification['confidence']}%)")
 
         # ── Step 6: Field Schema Extraction ──
-        field_payload = await build_dynamic_field_payload(parsed_dict, category, ext)
+        field_payload = await build_dynamic_field_payload(parsed_dict, category, ext, target_language=target_language)
 
         # Apply glossary corrections to field values
         field_payload = apply_glossary_to_dict(field_payload)

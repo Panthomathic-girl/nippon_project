@@ -15,6 +15,7 @@ class Settings:
     ALLOWED_EXTENSIONS = ["pdf", "xlsx", "xls", "docx", "xml", "csv", "jpg", "jpeg", "png", "tiff"]
 
     # Database
+    # DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://postgres:w4Eu2*E7Oluc@144.24.131.42:5432/nippon_db")
     DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://shalini@localhost:5432/nippon_ai")
 
     # AI API Keys (from .env only)

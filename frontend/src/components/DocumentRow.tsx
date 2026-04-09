@@ -1,16 +1,18 @@
-import { Eye, FileText, LoaderCircle, Trash2 } from "lucide-react";
+import { Eye, FileText, Globe, LoaderCircle, Trash2 } from "lucide-react";
 import clsx from "clsx";
 import type { DocumentRecord, PendingUpload } from "../types";
+import { SUPPORTED_LANGUAGES } from "../types";
 import { formatBytes, formatCategory, getDocumentConfidence } from "../lib/utils";
 
 type PendingRowProps = {
   item: PendingUpload;
   onTypeChange: (id: string, value: PendingUpload["selectedType"]) => void;
+  onLanguageChange: (id: string, value: string) => void;
   onProcess: (id: string) => void;
   onRemove: (id: string) => void;
 };
 
-export function PendingDocumentRow({ item, onTypeChange, onProcess, onRemove }: PendingRowProps) {
+export function PendingDocumentRow({ item, onTypeChange, onLanguageChange, onProcess, onRemove }: PendingRowProps) {
   const isUploading = item.status === "uploading";
 
   return (
@@ -52,6 +54,20 @@ export function PendingDocumentRow({ item, onTypeChange, onProcess, onRemove }: 
               <option value="purchase_order">Purchase Order</option>
               <option value="invoice">Invoice</option>
             </select>
+            <div className="relative">
+              <Globe className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8BA5CC]" />
+              <select
+                value={item.targetLanguage}
+                onChange={(event) => onLanguageChange(item.id, event.target.value)}
+                className="rounded-2xl border border-[#2D3D59] bg-[#243147] py-3 pl-9 pr-4 text-sm text-ink outline-none appearance-none min-w-[160px]"
+              >
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang} value={lang}>
+                    {lang}
+                  </option>
+                ))}
+              </select>
+            </div>
             <button
               type="button"
               onClick={() => onProcess(item.id)}

@@ -149,7 +149,46 @@ export type PendingUpload = {
   id: string;
   file: File;
   selectedType: "purchase_order" | "invoice" | "auto";
+  targetLanguage: string;
   progress: number;
   status: "queued" | "uploading" | "done" | "error";
   error?: string;
 };
+
+/** Supported output languages for document translation */
+export const SUPPORTED_LANGUAGES = [
+  "English",
+  "Japanese",
+  "Chinese (Simplified)",
+  "Chinese (Traditional)",
+  "Korean",
+  "Spanish",
+  "French",
+  "German",
+  "Italian",
+  "Portuguese",
+  "Russian",
+  "Arabic",
+  "Hindi",
+  "Thai",
+  "Vietnamese",
+  "Indonesian",
+  "Malay",
+  "Dutch",
+  "Turkish",
+  "Polish",
+  "Swedish",
+  "Danish",
+  "Norwegian",
+  "Finnish",
+  "Czech",
+  "Hungarian",
+  "Romanian",
+  "Greek",
+  "Hebrew",
+  "Tamil",
+  "Bengali",
+  "Urdu",
+  "Filipino",
+  "Ukrainian",
+] as const;

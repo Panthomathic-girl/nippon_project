@@ -488,7 +488,7 @@ def _extract_regex_fields(text: str, category: str) -> dict[str, Any]:
     return extracted
 
 
-async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_type: str) -> dict[str, Any]:
+async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_type: str, target_language: str = "English") -> dict[str, Any]:
     client = _get_gemini_client()
     if not client:
         return {}
@@ -507,8 +507,19 @@ async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_ty
     }
 
     glossary = build_glossary_prompt_section()
+    
+    # Determine if target is English for language-specific instructions
+    is_english = target_language.lower().strip() == "english"
+    
+    if is_english:
+        value_instruction = '- In line_items "fields", put TRANSLATED ENGLISH values for ALL cell values. Transliterate ALL katakana product names to English (e.g., ファインウレタン → Fine Urethane, シリコンセラ → Silicone Cera). Do NOT leave ANY Japanese characters in "fields" values.'
+        company_instruction = '- Company names: Use glossary. 日本ペイント = "Nippon Paint", NOT "Japan Paint".'
+    else:
+        value_instruction = f'- In line_items "fields", put TRANSLATED {target_language.upper()} values for ALL cell values. Transliterate ALL katakana product names to {target_language}. Do NOT leave ANY Japanese characters in "fields" values.'
+        company_instruction = f'- Company names: Transliterate properly into {target_language}. Keep well-known international names as-is.'
 
     prompt = f"""You are building a dynamic extraction schema for a Japanese business document (paint/coating industry).
+Translate all extracted values into **{target_language}**.
 
 {glossary}
 
@@ -516,15 +527,16 @@ Create a normalized field list and a dynamic field schema from the content.
 
 Rules:
 - Use standard keys when obvious: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, currency, payment_terms, total_amount, notes, document_number, document_date.
-- Company names: Use glossary. 日本ペイント = "Nippon Paint", NOT "Japan Paint".
+{company_instruction}
 - Product names: Transliterate from katakana, do NOT literally translate.
 - Put document-level extras that do not fit standard keys into dynamic_fields.
 - Do NOT put internal metadata keys (source, extraction_method, etc.) into dynamic_fields.
 - Keep line items separate in line_items.
-- In line_items "fields", put TRANSLATED ENGLISH values for ALL cell values. Transliterate ALL katakana product names to English (e.g., ファインウレタン → Fine Urethane, シリコンセラ → Silicone Cera). Do NOT leave ANY Japanese characters in "fields" values.
+{value_instruction}
 - In line_items "raw_row", put the ORIGINAL JAPANESE values exactly as they appear in the source document.
 - Report ACTUAL confidence (50-100). Do NOT inflate.
 - Return ONLY valid JSON.
+- The "summary" field MUST be written in **{target_language}**.
 
 JSON format:
 {{
@@ -563,7 +575,7 @@ JSON format:
       "source": "ai_schema"
     }}
   ],
-  "summary": "A concise 2-4 sentence English summary describing the document type, parties involved, key items, and purpose."
+  "summary": "A concise 2-4 sentence {target_language} summary describing the document type, parties involved, key items, and purpose."
 }}
 
 Document content:
@@ -802,11 +814,12 @@ def _validate_field_value(key: str, value: Any) -> bool:
     return True
 
 
-async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str, file_type: str) -> dict[str, Any]:
+async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str, file_type: str, target_language: str = "English") -> dict[str, Any]:
     metadata = parsed_dict.get("metadata", {}) or {}
     extracted_json = metadata.get("extracted_json", {}) or {}
     base_confidence = int(parsed_dict.get("confidence_score") or 80)
     standard_defs = _standard_field_keys(category)
+    is_english_target = target_language.lower().strip() == "english"
 
     normalized_fields: list[dict[str, Any]] = []
     dynamic_fields: list[dict[str, Any]] = []
@@ -849,8 +862,8 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
                 if not _validate_field_value(standard_key, value):
                     continue
                 if not any(field["key"] == standard_key for field in normalized_fields):
-                    # Apply glossary correction to the value
-                    corrected_value = apply_glossary_to_text(str(value)) if isinstance(value, str) else value
+                    # Apply glossary correction only for English target
+                    corrected_value = apply_glossary_to_text(str(value)) if isinstance(value, str) and is_english_target else value
                     normalized_fields.append(
                         _build_field_object(
                             standard_key,
@@ -909,7 +922,7 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
         base_confidence,
     )
 
-    ai_payload = await _ai_extract_fields(parsed_dict, category, file_type)
+    ai_payload = await _ai_extract_fields(parsed_dict, category, file_type, target_language=target_language)
     ai_normalized = _sanitize_ai_normalized_fields(
         [field for field in ai_payload.get("normalized_fields", []) if isinstance(field, dict)],
         category,

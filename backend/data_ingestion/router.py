@@ -1,4 +1,4 @@
-from fastapi import APIRouter, UploadFile, File, HTTPException, status, Depends, Query
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Depends, Query
 from fastapi.responses import FileResponse
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
@@ -12,10 +12,18 @@ router = APIRouter(prefix="/documents", tags=["Data Ingestion"])
 
 
 @router.post("/upload", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
-async def upload_document(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    """Upload and parse a document (PDF, Excel, Word, XML, CSV, Image)."""
+async def upload_document(
+    file: UploadFile = File(...),
+    target_language: str = Form(default="English"),
+    db: Session = Depends(get_db),
+):
+    """Upload and parse a document (PDF, Excel, Word, XML, CSV, Image).
+    
+    target_language: The language to translate the document into.
+                     Defaults to 'English' if not specified.
+    """
     try:
-        return await ingest_document(db, file)
+        return await ingest_document(db, file, target_language=target_language)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

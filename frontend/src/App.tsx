@@ -61,6 +61,7 @@ export default function App() {
       id: uid(),
       file,
       selectedType: "auto",
+      targetLanguage: "English",
       progress: 0,
       status: "queued",
     }));
@@ -71,6 +72,12 @@ export default function App() {
   const handleTypeChange = (id: string, value: PendingUpload["selectedType"]) => {
     setPendingUploads((current) =>
       current.map((item) => (item.id === id ? { ...item, selectedType: value } : item)),
+    );
+  };
+
+  const handleLanguageChange = (id: string, value: string) => {
+    setPendingUploads((current) =>
+      current.map((item) => (item.id === id ? { ...item, targetLanguage: value } : item)),
     );
   };
 
@@ -91,7 +98,7 @@ export default function App() {
     }, 380);
 
     try {
-      const result = await api.uploadDocument(pending.file);
+      const result = await api.uploadDocument(pending.file, pending.targetLanguage);
       window.clearInterval(timer);
       setPendingUploads((current) =>
         current.map((item) =>
@@ -176,7 +183,7 @@ export default function App() {
               <div>
                 <h1 className="text-[2rem] font-semibold text-ink">Document Processing</h1>
                 <p className="mt-2 text-lg text-mist">
-                  Upload documents, use camera capture, or drag & drop. Japanese documents are auto-translated to English.
+                  Upload documents, use camera capture, or drag & drop. Documents are auto-translated to your preferred language.
                 </p>
               </div>
               <div className="flex items-center gap-3 text-sm">
@@ -197,6 +204,7 @@ export default function App() {
                   key={item.id}
                   item={item}
                   onTypeChange={handleTypeChange}
+                  onLanguageChange={handleLanguageChange}
                   onProcess={handleProcess}
                   onRemove={handleRemovePending}
                 />
