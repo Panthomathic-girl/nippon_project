@@ -49,6 +49,14 @@ STANDARD_FIELD_DEFS = {
         "document_number": "Document Number",
         "document_date": "Document Date",
         "currency": "Currency",
+        "subtotal": "Subtotal",
+        "tax_rate": "Tax Rate",
+        "tax_amount": "Tax Amount",
+        "discount": "Discount",
+        "total_amount": "Total Amount",
+        "payment_method": "Payment Method",
+        "payment_terms": "Payment Terms",
+        "bank_details": "Bank Details",
         "notes": "Notes",
     },
     "purchase_order": {
@@ -56,36 +64,55 @@ STANDARD_FIELD_DEFS = {
         "order_date": "Order Date",
         "delivery_date": "Delivery Date",
         "ship_to": "Ship To",
-        "payment_terms": "Payment Terms",
-        "total_amount": "Total Amount",
+        "tracking_number": "Tracking Number",
     },
     "invoice": {
         "invoice_number": "Invoice Number",
         "invoice_date": "Invoice Date",
         "due_date": "Due Date",
         "bill_to": "Bill To",
-        "payment_terms": "Payment Terms",
-        "total_amount": "Total Amount",
+    },
+    "quotation": {
+        "quotation_number": "Quotation Number",
+        "quotation_date": "Quotation Date",
+        "valid_until": "Valid Until",
+    },
+    "delivery_note": {
+        "delivery_note_number": "Delivery Note Number",
+        "delivery_date": "Delivery Date",
+        "ship_to": "Ship To",
+        "tracking_number": "Tracking Number",
+    },
+    "receipt": {
+        "receipt_number": "Receipt Number",
+        "receipt_date": "Receipt Date",
     },
 }
 
 FIELD_ALIASES = {
-    "po_number": ["po_number", "po no", "po number", "purchase_order_number", "purchase order number", "order_no"],
-    "invoice_number": ["invoice_number", "invoice no", "invoice number", "bill number"],
-    "supplier": ["supplier", "vendor", "seller", "supplier_name", "vendor_name"],
-    "buyer": ["buyer", "customer", "purchaser", "buyer_name", "customer_name"],
+    "po_number": ["po_number", "po no", "po number", "purchase_order_number", "purchase order number", "order_no", "order_number"],
+    "invoice_number": ["invoice_number", "invoice no", "invoice number", "bill number", "invoice_no"],
+    "supplier": ["supplier", "vendor", "seller", "supplier_name", "vendor_name", "from", "issued_by"],
+    "buyer": ["buyer", "customer", "purchaser", "buyer_name", "customer_name", "invoice_to", "issued_to", "bill_to_name"],
     "order_date": ["order_date", "po_date", "purchase_order_date"],
     "invoice_date": ["invoice_date", "bill_date"],
     "document_date": ["document_date", "date"],
     "delivery_date": ["delivery_date", "ship_date", "delivery"],
     "due_date": ["due_date", "payment_due_date"],
-    "ship_to": ["ship_to", "delivery_to", "ship address", "delivery_location"],
+    "ship_to": ["ship_to", "delivery_to", "ship address", "delivery_location", "delivery_destination"],
     "bill_to": ["bill_to", "billing_to", "billing address"],
     "currency": ["currency"],
-    "payment_terms": ["payment_terms", "terms", "payment condition"],
-    "total_amount": ["total_amount", "amount", "total", "grand_total", "invoice_total"],
-    "notes": ["notes", "remarks", "comment"],
-    "document_number": ["document_number", "reference_number", "reference no"],
+    "payment_terms": ["payment_terms", "terms", "payment condition", "payment_conditions"],
+    "payment_method": ["payment_method", "pay_method", "method_of_payment"],
+    "bank_details": ["bank_details", "bank_info", "bank_name", "account_number", "bank_account"],
+    "subtotal": ["subtotal", "sub_total", "net_total", "net_amount"],
+    "tax_rate": ["tax_rate", "tax_percent", "tax_percentage", "vat_rate", "tax"],
+    "tax_amount": ["tax_amount", "vat_amount", "tax_total", "vat_tax"],
+    "discount": ["discount", "discount_amount"],
+    "total_amount": ["total_amount", "amount", "total", "grand_total", "invoice_total", "final_total"],
+    "tracking_number": ["tracking_number", "tracking_no", "shipment_number"],
+    "notes": ["notes", "remarks", "comment", "terms_and_conditions"],
+    "document_number": ["document_number", "reference_number", "reference no", "ref_number"],
 }
 
 
@@ -473,6 +500,32 @@ def _expand_to_cluster(boxes: list[dict[str, Any]], page_boxes: list[dict[str, A
     return _dedupe_boxes(extra_boxes + boxes)
 
 
+def _broad_key_match(region_key: str, field_key: str) -> bool:
+    """
+    Broad key matching that handles common key variations between
+    the Vision AI's source_regions and our normalized field keys.
+    """
+    if not region_key or not field_key:
+        return False
+    rk = _slugify_key(region_key)
+    fk = _slugify_key(field_key)
+    if rk == fk:
+        return True
+    # Check if one contains the other (e.g., "invoice_number" contains "invoice")
+    if len(rk) >= 3 and len(fk) >= 3 and (rk in fk or fk in rk):
+        return True
+    # Check aliases
+    for std_key, aliases in FIELD_ALIASES.items():
+        slug_aliases = {_slugify_key(a) for a in aliases} | {_slugify_key(std_key)}
+        if rk in slug_aliases and fk in slug_aliases:
+            return True
+        if rk in slug_aliases and fk == _slugify_key(std_key):
+            return True
+        if fk in slug_aliases and rk == _slugify_key(std_key):
+            return True
+    return False
+
+
 def _attach_source_regions(
     normalized_fields: list[dict[str, Any]],
     dynamic_fields: list[dict[str, Any]],
@@ -485,13 +538,13 @@ def _attach_source_regions(
     field_regions = [region for region in (source_regions.get("fields") or []) if isinstance(region, dict)]
     line_item_regions = [region for region in (source_regions.get("line_items") or []) if isinstance(region, dict)]
     word_box_index = _index_word_boxes(metadata)
+    has_word_boxes = bool(word_box_index)
 
     for field in normalized_fields + dynamic_fields:
-        # Aggressive Cluster Mapping: Check AI-provided regions AND Master Map
         matched_boxes = []
-        
-        # Determine the AI's "preferred" center for proximity search
         preferred_center = None
+
+        # ── Strategy 1: Direct AI region key match ──
         for region in field_regions:
             if _region_matches_field(region, field):
                 box = _normalize_bbox(region)
@@ -500,19 +553,44 @@ def _attach_source_regions(
                     matched_boxes.append(box)
                     break
 
-        # Master Map Search (OCR Force-Mapping with geometric proximity)
-        for candidate in (
-            field.get("value_original"),
-            field.get("value"),
-        ):
-            if not candidate or len(str(candidate)) < 2: 
-                continue
-            ocr_boxes = _find_boxes_for_text(str(candidate), word_box_index, preferred_center=preferred_center)
-            if ocr_boxes:
-                # Resolve ambiguity: Preferred match found near the AI's suggested spot
-                normalized_page = ocr_boxes[0].get("page", 1)
-                expanded = _expand_to_cluster(ocr_boxes, word_box_index.get(normalized_page, []), field)
-                matched_boxes.extend(expanded)
+        # ── Strategy 2: Broad key match (catches key variations) ──
+        if not matched_boxes:
+            field_key = field.get("key", "")
+            source_key = field.get("source_key", "")
+            for region in field_regions:
+                region_key = region.get("field_key", "") or region.get("label", "")
+                if _broad_key_match(region_key, field_key) or _broad_key_match(region_key, source_key):
+                    box = _normalize_bbox(region)
+                    if box:
+                        preferred_center = (box["x"] + box["width"]/2, box["y"] + box["height"]/2)
+                        matched_boxes.append(box)
+                        break
+
+        # ── Strategy 3: Value-text match against region text ──
+        if not matched_boxes:
+            field_value = _clean_match_text(field.get("value_original") or field.get("value", ""))
+            if field_value and len(field_value) >= 2:
+                for region in field_regions:
+                    region_text = _clean_match_text(region.get("text", ""))
+                    if region_text and field_value and (field_value in region_text or region_text in field_value):
+                        box = _normalize_bbox(region)
+                        if box:
+                            matched_boxes.append(box)
+                            break
+
+        # ── Strategy 4: Master Map word-box search (works for digital PDFs with word_boxes) ──
+        if has_word_boxes:
+            for candidate in (
+                field.get("value_original"),
+                field.get("value"),
+            ):
+                if not candidate or len(str(candidate)) < 2:
+                    continue
+                ocr_boxes = _find_boxes_for_text(str(candidate), word_box_index, preferred_center=preferred_center)
+                if ocr_boxes:
+                    normalized_page = ocr_boxes[0].get("page", 1)
+                    expanded = _expand_to_cluster(ocr_boxes, word_box_index.get(normalized_page, []), field)
+                    matched_boxes.extend(expanded)
                 break
 
         field["bounding_boxes"] = _dedupe_boxes(matched_boxes)
@@ -608,35 +686,41 @@ async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_ty
         "vision_payload": extracted_json,
     }
 
-    glossary = build_glossary_prompt_section()
+    # Only include glossary for Japanese documents
+    detected_lang = (parsed_dict.get("language") or metadata.get("detected_language") or "").lower()
+    glossary_section = ""
+    if detected_lang in ("ja", "jp", "japanese"):
+        glossary_section = build_glossary_prompt_section()
     
     # Instruction focuses on high-accuracy native extraction
     value_instruction = '- Extract ALL values in their ORIGINAL language exactly as they appear in the document. Do NOT translate. Preserving character-for-character fidelity is mandatory for 100% accuracy.'
     company_instruction = '- Company names: Use the official name as written in the document. Do NOT normalize or translate.'
 
-    prompt = f"""You are a high-precision data extraction engine for specialized business documents (paint/coating industry).
-Your goal is 100% ACCURACY in converting unstructured content into structured JSON in its NATIVE language.
+    prompt = f"""You are a high-precision data extraction engine for business documents.
+Your goal is 100% ACCURACY in converting unstructured content into structured JSON.
 
 Rules:
 1. {value_instruction}
 2. {company_instruction}
-3. Standard keys use: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, currency, payment_terms, total_amount, notes, document_number, document_date.
-4. Product names/codes: Extract EXACTLY as written (Katakana, Kanji, or Alphanumeric). Do NOT transliterate or translate.
-5. line_items: Extract every row precisely. The "fields" and "raw_row" should contain the SAME native values.
-6. The "summary" field MUST be written in the **SAME ORIGINAL LANGUAGE** as the document.
-7. Report TRUE confidence (50-100) based on OCR quality.
-8. RETURN ONLY VALID JSON.
+3. Standard keys use: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, currency, payment_terms, total_amount, subtotal, tax_rate, tax_amount, payment_method, bank_details, notes, document_number, document_date.
+4. Product names/codes: Extract EXACTLY as written. Do NOT transliterate or translate.
+5. line_items: Extract every row precisely. The "fields" and "raw_row" should contain the SAME values.
+6. Numbers: Preserve exact formatting — "$1,600" stays as "$1,600", "750,52 €" stays as "750,52 €".
+7. The "summary" field should be written in {target_language}.
+8. Report TRUE confidence (50-100) based on OCR quality.
+9. RETURN ONLY VALID JSON.
+{glossary_section}
 
 JSON format:
 {{
   "normalized_fields": [
     {{
-      "key": "po_number",
-      "label": "PO Number",
-      "value": "PO-001",
-      "value_original": "PO-001",
-      "value_english": "PO-001",
-      "confidence": 92,
+      "key": "invoice_number",
+      "label": "Invoice Number",
+      "value": "12345",
+      "value_original": "12345",
+      "value_english": "12345",
+      "confidence": 95,
       "source": "ai_schema",
       "is_dynamic": false,
       "data_type": "string"
@@ -644,12 +728,12 @@ JSON format:
   ],
   "dynamic_fields": [
     {{
-      "key": "warehouse_code",
-      "label": "Warehouse Code",
-      "value": "WH-01",
-      "value_original": "WH-01",
-      "value_english": "WH-01",
-      "confidence": 88,
+      "key": "payment_method",
+      "label": "Payment Method",
+      "value": "Bank Transfer",
+      "value_original": "Bank Transfer",
+      "value_english": "Bank Transfer",
+      "confidence": 90,
       "source": "ai_schema",
       "is_dynamic": true,
       "data_type": "string"
@@ -658,9 +742,9 @@ JSON format:
   "line_items": [
     {{
       "row_number": 1,
-      "fields": {{"product_name": "Primer", "quantity": "12", "unit": "kg"}},
-      "raw_row": {{"product_name": "プライマー", "quantity": "12", "unit": "kg"}},
-      "confidence": 90,
+      "fields": {{"description": "Logo Design", "quantity": "5", "unit_price": "$100", "amount": "$500"}},
+      "raw_row": {{"description": "Logo Design", "quantity": "5", "unit_price": "$100", "amount": "$500"}},
+      "confidence": 95,
       "source": "ai_schema"
     }}
   ],

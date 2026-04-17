@@ -26,7 +26,7 @@ class Settings:
     EMAIL_HOST = os.getenv("EMAIL_HOST", "imap.gmail.com")
     EMAIL_USER = os.getenv("EMAIL_USER", "")
     EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD", "")
-    EMAIL_POLL_INTERVAL = int(os.getenv("EMAIL_POLL_INTERVAL", "300"))
+    EMAIL_POLL_INTERVAL = int(os.getenv("EMAIL_POLL_INTERVAL", "20"))
 
     # Model Names (Centralized — not in .env)
     GEMINI_VISION_MODEL = "gemini-2.5-pro"

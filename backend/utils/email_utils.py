@@ -10,11 +10,20 @@ from loguru import logger
 def get_email_connection():
     """Establish IMAP connection to Gmail."""
     try:
+        if not settings.EMAIL_USER or not settings.EMAIL_PASSWORD:
+            logger.warning("⚠️ EMAIL_USER or EMAIL_PASSWORD not configured in .env")
+            return None
+        logger.info(f"📧 Connecting to {settings.EMAIL_HOST} as {settings.EMAIL_USER}...")
         mail = imaplib.IMAP4_SSL(settings.EMAIL_HOST)
         mail.login(settings.EMAIL_USER, settings.EMAIL_PASSWORD)
+        logger.info("✅ Email connection successful")
         return mail
+    except imaplib.IMAP4.error as e:
+        logger.error(f"❌ IMAP authentication failed: {e}")
+        logger.error("   → For Gmail: Enable 2FA and create an App Password at https://myaccount.google.com/apppasswords")
+        return None
     except Exception as e:
-        logger.error(f"Failed to connect to email inbox: {e}")
+        logger.error(f"❌ Failed to connect to email inbox: {e}")
         return None
 
 async def download_attachments_from_unread():

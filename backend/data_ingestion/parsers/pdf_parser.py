@@ -22,6 +22,7 @@ from utils.image_preprocessor import (
     preprocess_for_handwritten,
     image_bytes_to_base64,
     detect_is_handwritten,
+    is_clean_digital_image,
 )
 from utils.glossary import build_glossary_prompt_section, apply_glossary_to_dict
 
@@ -150,9 +151,9 @@ class PDFParser(BaseParser):
                     }
                 )
 
-                # Apply unified high-fidelity pre-processing
+                # Smart pre-processing: clean pages pass through untouched
                 processed_bytes = preprocess_image_bytes(raw_image_bytes)
-                print(f"  📄 Page {page_num + 1}: Applying high-fidelity pre-processing...")
+                print(f"  📄 Page {page_num + 1}: Pre-processing applied.")
 
                 # Step 2: OCR + Structure (in ORIGINAL language — no translation!)
                 page_data = await self._ocr_and_structure(processed_bytes, page_num)
@@ -283,17 +284,17 @@ class PDFParser(BaseParser):
 
     def _build_ocr_prompt(self, page_num: int, is_handwritten: bool, is_retry: bool) -> str:
         """
-        Build a focused OCR-only prompt. 
-        KEY CHANGE: Does NOT ask for translation — only reads and structures in original language.
+        Build a high-accuracy, LANGUAGE-AGNOSTIC OCR prompt.
+        Auto-detects the document language and extracts all standard fields.
         """
         handwritten_note = ""
         if is_handwritten:
             handwritten_note = """
 This document contains HANDWRITTEN text. Pay extra attention to:
 - Characters that may be written loosely or connected
-- Numbers that may look similar (1/7, 6/0, 5/S)
-- Katakana product names written by hand
-- Size notations like K=kg, L=liters
+- Numbers: carefully distinguish 1/7, 6/0, 5/S, 8/B
+- Decimal points vs commas (European formats use comma as decimal separator)
+- Currency symbols: $, €, £, ¥
 """
 
         retry_note = ""
@@ -305,73 +306,86 @@ RETRY: Your previous OCR attempt failed to produce valid JSON. This time:
 - Do NOT skip any rows in tables
 """
 
-        glossary_section = build_glossary_prompt_section()
-
-        return f"""You are a precision OCR engine for Japanese business documents. Page {page_num + 1}.
+        return f"""You are an ultra-precise OCR engine. Page {page_num + 1}.
+Your job is to extract EVERY piece of text from this document page with 100% character-level accuracy.
 {handwritten_note}{retry_note}
 
-YOUR TASK: Read EVERY character from this document image EXACTLY as written.
+STEP 1 — OBSERVE: Look at the entire page carefully. Identify the language, document type, and layout.
 
-CRITICAL RULES:
-1. Transcribe ALL text in the ORIGINAL language (Japanese). Do NOT translate to English.
-2. Read every character precisely — especially kanji, katakana product names, and numbers.
-3. For product names: read the EXACT characters written. Look for common patterns: "ハイポン" (Hi-Pon), "ファイン" (Fine), "ケンエース" (Ken Ace), "DANシリコンセラ".
-4. Do NOT hallucinate based on footer text. The line items are always in the central table.
-5. Ignore boilerplate text like "受発分の納期が遅れる場合は..." from line items. That is NOT a product name.
-6. Table rows: capture EVERY row with ALL columns. Do NOT skip any rows.
-7. Size notations: "15K" means "15kg", "16.00 kg" stays as "16.00 kg".
-8. If a character is unclear, use your best reading but lower your confidence_score.
+STEP 2 — EXTRACT: Read EVERY character exactly as printed/written. Follow these critical rules:
 
-{glossary_section}
+CRITICAL RULES FOR 100% ACCURACY:
+1. Read ALL text in its ORIGINAL language. Do NOT translate anything.
+2. Numbers and amounts: Copy EXACTLY as shown, including decimal points, commas, and currency symbols.
+3. Company names and proper nouns: Copy character-for-character.
+4. Table rows: Capture EVERY single row with ALL columns. Do NOT skip any rows.
+5. If a field has no value, use an empty string "" — do NOT guess or hallucinate values.
+6. Phone numbers, emails, account numbers: Copy exactly including all formatting.
+7. Tax calculations: Read the exact percentage and amount shown.
 
-Return a JSON object with this structure:
+STEP 3 — STRUCTURE: Organize the extracted data into this JSON format:
 
-{{"text_original": "Complete verbatim transcription of ALL text in original language",
-"document_type": "purchase_order" or "invoice" or "delivery_note" or "quotation" or "other",
+{{"detected_language": "ISO language code (e.g. en, ja, fr, de)",
+"text_original": "Complete verbatim transcription of ALL visible text in original language",
+"document_type": "invoice | purchase_order | delivery_note | quotation | receipt | other",
 "header_fields": {{
-  "document_number": "exact number as written",
-  "document_title": "exact title as written (e.g. 発注書)",
-  "supplier": "supplier/seller company name as written",
-  "buyer": "buyer/customer company name as written",
-  "document_date": "primary document date",
-  "delivery_date": "delivery date if shown",
+  "document_title": "exact title as written",
+  "document_number": "exact document/reference number",
+  "po_number": "PO number if purchase order",
+  "invoice_number": "invoice number if invoice",
+  "document_date": "primary date on the document",
   "due_date": "payment due date if shown",
-  "delivery_destination": "delivery address as written",
-  "contact_info": "phone/fax numbers as written",
-  "person_in_charge": "name of person in charge",
-  "office_branch": "branch/office name",
-  "notes": "any notes or remarks as written"
+  "delivery_date": "delivery/shipping date if shown",
+  "supplier": "seller/vendor company name as written",
+  "buyer": "buyer/customer party as written",
+  "ship_to": "shipping address if shown",
+  "bill_to": "billing address if shown",
+  "contact_info": "phone, fax, email of the issuing party",
+  "payment_terms": "payment terms if shown",
+  "payment_method": "payment method if shown",
+  "bank_details": "bank name, account number if shown",
+  "currency": "currency used",
+  "subtotal": "subtotal amount before tax",
+  "tax_rate": "tax percentage if shown",
+  "tax_amount": "tax amount if shown",
+  "total_amount": "grand total / final amount",
+  "person_in_charge": "name of person / signatory",
+  "notes": "any remarks or notes"
 }},
 "line_items": [
   {{
-    "product_name": "exact product name as written in original language",
-    "product_code": "model/product code if present",
-    "size": "package size as written (e.g. 16.00 kg)",
-    "quantity": "order quantity as a number",
-    "unit": "unit if specified",
-    "unit_price": "price if shown",
-    "amount": "total amount if shown",
-    "delivery_date": "delivery date if shown per line",
-    "remarks": "any per-line remarks"
+    "item_number": "row/serial number if shown",
+    "description": "product name or service description in original language",
+    "product_code": "product/item code if present",
+    "quantity": "quantity as shown",
+    "unit": "unit of measurement if specified",
+    "unit_price": "price per unit as shown",
+    "amount": "line total as shown",
+    "remarks": "any per-line notes"
   }}
 ],
 "additional_fields": [
-  {{"key": "field_name", "label": "label as written in original", "value": "value as written"}}
+  {{"key": "field_name", "label": "original label as written", "value": "value as written"}}
 ],
 "source_regions": {{
   "fields": [
-    {{ "field_key": "supplier", "text": "exact source text", "page": {page_num + 1}, "x": 100, "y": 120, "width": 180, "height": 30 }}
+    {{"field_key": "supplier", "text": "exact source text", "page": {page_num + 1}, "x": 100, "y": 120, "width": 180, "height": 30}}
   ],
   "line_items": [
-    {{ "row_number": 1, "field_key": "product_name", "text": "exact source text", "page": {page_num + 1}, "x": 90, "y": 320, "width": 240, "height": 40 }}
+    {{"row_number": 1, "field_key": "description", "text": "exact source text", "page": {page_num + 1}, "x": 90, "y": 320, "width": 240, "height": 40}}
   ],
   "fragments": [
-    {{ "text": "all detected text blocks", "x": 100, "y": 100, "width": 200, "height": 50 }}
+    {{"text": "all detected text blocks", "x": 100, "y": 100, "width": 200, "height": 50}}
   ]
 }},
 "confidence_score": 85,
 "page_number": {page_num + 1}
-}}"""
+}}
+
+FINAL RULES:
+1. Coordinates MUST be integers in the range [0, 1000] (normalized to image dimensions).
+2. Provide raw 'fragments' for EVERY significant text block.
+3. Report TRUE confidence: 95-100 for crisp digital text, 70-85 for scans, 50-70 for poor quality."""
 
     def _merge_page_results(self, results: list, page_dimensions: list[dict]) -> ParsedContent:
         """Merge OCR results from multiple pages into a single ParsedContent."""
@@ -443,5 +457,5 @@ Return a JSON object with this structure:
                 },
             },
             confidence_score=avg_confidence,
-            language="ja",  # Original language — NOT "en" yet
+            language=first.get("detected_language", "und"),  # Auto-detected language
         )

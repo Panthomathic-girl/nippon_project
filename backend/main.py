@@ -17,20 +17,26 @@ from loguru import logger
 
 async def poll_emails_loop():
     """Background loop to check for emails and process documents."""
-    logger.info("Email polling background task started.")
+    logger.info("📧 Email polling background task started.")
+    logger.info(f"   Email: {settings.EMAIL_USER}")
+    logger.info(f"   Host: {settings.EMAIL_HOST}")
+    logger.info(f"   Poll interval: {settings.EMAIL_POLL_INTERVAL}s")
+    logger.info(f"   Password configured: {'Yes' if settings.EMAIL_PASSWORD else 'NO — emails will not work!'}")
+    
     while True:
         try:
+            logger.info("📧 Polling for new emails...")
             # ── 1. Download Attachments ──
             attachments = await download_attachments_from_unread()
             
             if attachments:
-                logger.info(f"Found {len(attachments)} attachments from automated email flow.")
+                logger.info(f"📎 Found {len(attachments)} attachments from automated email flow.")
                 
                 # ── 2. Process each attachment ──
-                # We need a database session for each ingestion
                 db = SessionLocal()
                 try:
                     for file_path, original_filename, ext in attachments:
+                        logger.info(f"   Processing: {original_filename} ({ext})")
                         await _process_document_pipeline(
                             db=db,
                             file_path=file_path,
@@ -40,9 +46,13 @@ async def poll_emails_loop():
                         )
                 finally:
                     db.close()
+            else:
+                logger.info("📧 No new emails with [PROCESS] in subject found.")
             
         except Exception as e:
-            logger.error(f"Critical error in email polling loop: {e}")
+            logger.error(f"❌ Critical error in email polling loop: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
         
         # Wait for the configured interval (default 300 seconds)
         await asyncio.sleep(settings.EMAIL_POLL_INTERVAL)
