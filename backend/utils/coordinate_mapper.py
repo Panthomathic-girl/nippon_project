@@ -11,6 +11,13 @@ validation view even when Vision AI can't give accurate pixel coordinates.
 """
 
 from typing import Any
+try:
+    from utils.field_schema import _slugify_key
+except ImportError:
+    import re
+    def _slugify_key(label: str) -> str:
+        value = re.sub(r"[^a-zA-Z0-9]+", "_", label.strip().lower()).strip("_")
+        return value or "field"
 
 # ── Color Palette ──────────────────────────────────────────────────
 # 10 distinct, visually separable colors for headers + table columns.
@@ -27,37 +34,10 @@ COLOR_PALETTE = [
     "#91A1FF",  # lavender
 ]
 
-# ── Heuristic header zones ─────────────────────────────────────────
-# Typical positions for Japanese purchase orders / invoices.
-# Keys are standard field names; values are (x, y, width, height) normalised 0‒1.
-HEADER_ZONES: dict[str, dict[str, float]] = {
-    # Title & document number (top area)
-    "document_title":       {"x": 0.30, "y": 0.02, "w": 0.40, "h": 0.05},
-    "document_number":      {"x": 0.62, "y": 0.02, "w": 0.34, "h": 0.04},
-    "po_number":            {"x": 0.62, "y": 0.02, "w": 0.34, "h": 0.04},
-    "invoice_number":       {"x": 0.62, "y": 0.02, "w": 0.34, "h": 0.04},
-    # Companies
-    "supplier":             {"x": 0.03, "y": 0.07, "w": 0.44, "h": 0.05},
-    "buyer":                {"x": 0.55, "y": 0.07, "w": 0.42, "h": 0.05},
-    # Dates
-    "order_date":           {"x": 0.03, "y": 0.03, "w": 0.28, "h": 0.04},
-    "document_date":        {"x": 0.03, "y": 0.03, "w": 0.28, "h": 0.04},
-    "invoice_date":         {"x": 0.03, "y": 0.03, "w": 0.28, "h": 0.04},
-    "delivery_date":        {"x": 0.03, "y": 0.13, "w": 0.28, "h": 0.04},
-    "due_date":             {"x": 0.55, "y": 0.13, "w": 0.40, "h": 0.04},
-    # Addresses & details
-    "ship_to":              {"x": 0.25, "y": 0.15, "w": 0.50, "h": 0.04},
-    "bill_to":              {"x": 0.55, "y": 0.07, "w": 0.42, "h": 0.05},
-    "delivery_destination": {"x": 0.20, "y": 0.15, "w": 0.55, "h": 0.04},
-    "contact_info":         {"x": 0.55, "y": 0.11, "w": 0.42, "h": 0.04},
-    "office_branch":        {"x": 0.03, "y": 0.11, "w": 0.42, "h": 0.04},
-    "person_in_charge":     {"x": 0.55, "y": 0.15, "w": 0.40, "h": 0.04},
-    # Financials & misc
-    "payment_terms":        {"x": 0.55, "y": 0.18, "w": 0.40, "h": 0.04},
-    "total_amount":         {"x": 0.60, "y": 0.20, "w": 0.35, "h": 0.04},
-    "currency":             {"x": 0.60, "y": 0.17, "w": 0.18, "h": 0.04},
-    "notes":                {"x": 0.03, "y": 0.86, "w": 0.50, "h": 0.06},
-}
+# ── Heuristic header zones REMOVED ──────────────────────────────────
+# As per requirement, we no longer use zone-based guesstimates.
+# Highlighting now relies exclusively on OCR token mapping.
+HEADER_ZONES: dict[str, dict[str, float]] = {}
 
 
 # ── Helpers ────────────────────────────────────────────────────────
@@ -74,50 +54,36 @@ def _is_valid_bbox(bbox: dict[str, Any] | None) -> bool:
         # Must have positive size and be inside the normalised canvas
         return (
             0 <= x <= 1 and 0 <= y <= 1
-            and w > 0.008 and h > 0.008
+            and w > 0.002 and h > 0.002
             and x + w <= 1.05 and y + h <= 1.05
         )
     except (TypeError, ValueError):
         return False
 
 
-def _field_region(field: dict[str, Any], fallback_row: int, fallback_col: int) -> dict[str, Any]:
+def _field_regions(field: dict[str, Any]) -> list[dict[str, Any]]:
     """
-    Return the best region dict for a header field.
-    Priority: real bounding box → heuristic zone → generic grid position.
+    Return all tight bounding boxes for a header field.
+    Only returns regions if actual OCR boxes were mapped to the value.
+    Returns: list of {page, x, y, width, height}
     """
-    # 1. Try existing bounding boxes (from word_boxes / source_regions)
     bboxes = field.get("bounding_boxes") or []
-    if bboxes and _is_valid_bbox(bboxes[0]):
-        b = bboxes[0]
-        return {
-            "page": int(b.get("page", 1)),
-            "x": round(float(b["x"]), 5),
-            "y": round(float(b["y"]), 5),
-            "width": round(float(b["width"]), 5),
-            "height": round(float(b["height"]), 5),
-        }
-
-    # 2. Heuristic zone for known field keys
-    key = field.get("key", "")
-    zone = HEADER_ZONES.get(key)
-    if zone:
-        return {
-            "page": 1,
-            "x": zone["x"],
-            "y": zone["y"],
-            "width": zone["w"],
-            "height": zone["h"],
-        }
-
-    # 3. Generic grid fallback (two‑column layout below the top header area)
-    return {
-        "page": 1,
-        "x": round(0.03 + fallback_col * 0.48, 4),
-        "y": round(0.06 + fallback_row * 0.055, 4),
-        "width": 0.44,
-        "height": 0.04,
-    }
+    valid_boxes = []
+    
+    for b in bboxes:
+        if _is_valid_bbox(b):
+            # Extreme high-precision padding (0.001 = 0.1% of page size)
+            pad_x = 0.001
+            pad_y = 0.001
+            valid_boxes.append({
+                "page": int(b.get("page", 1)),
+                "x": round(max(0, float(b["x"]) - pad_x), 5),
+                "y": round(max(0, float(b["y"]) - pad_y), 5),
+                "width": round(min(1.0, float(b["width"]) + (pad_x * 2)), 5),
+                "height": round(min(1.0, float(b["height"]) + (pad_y * 2)), 5),
+            })
+            
+    return valid_boxes
 
 
 # ── Main entry point ──────────────────────────────────────────────
@@ -173,11 +139,10 @@ def generate_color_regions(
     all_fields = list(normalized_fields) + list(dynamic_fields)
     for field in all_fields:
         color = COLOR_PALETTE[color_idx % len(COLOR_PALETTE)]
-        row_fallback = color_idx // 2
-        col_fallback = color_idx % 2
         color_idx += 1
 
-        region = _field_region(field, row_fallback, col_fallback)
+        regions = _field_regions(field)
+        status = "mapped" if regions else "unmapped"
 
         header_regions.append({
             "field_key": field.get("key", ""),
@@ -186,7 +151,10 @@ def generate_color_regions(
             "value_original": str(field.get("value_original", "")),
             "color": color,
             "confidence": field.get("confidence", 0),
-            "region": region,
+            "status": status,
+            "bboxes": regions,
+            # Placeholder for single-box backward compatibility if needed by existing UI logic
+            "region": regions[0] if regions else None,
         })
 
     # ── Table columns + rows ───────────────────────────────────────
@@ -263,22 +231,36 @@ def generate_color_regions(
                         if slug not in original_col_labels:
                             original_col_labels[slug] = raw_key
 
+            # Group cell-level OCR regions by column key
+            source_regions = metadata.get("source_regions") or {}
+            line_item_regions = source_regions.get("line_items") or []
+            column_bboxes: dict[str, list[dict[str, Any]]] = {}
+            for reg in line_item_regions:
+                if not _is_valid_bbox(reg): continue
+                key = reg.get("field_key", "")
+                if key:
+                    column_bboxes.setdefault(key, []).append({
+                        "page": int(reg.get("page", 1)),
+                        "x": round(float(reg["x"]), 5),
+                        "y": round(float(reg["y"]), 5),
+                        "width": round(float(reg["width"]), 5),
+                        "height": round(float(reg["height"]), 5),
+                    })
+
             for i, ck in enumerate(col_keys):
                 cc = COLOR_PALETTE[(col_color_start + i) % len(COLOR_PALETTE)]
-                # Try to find the original Japanese label for this column
                 label_original = original_col_labels.get(ck, ck.replace("_", " ").title())
+                
+                bboxes = column_bboxes.get(ck, [])
+                
                 table_columns.append({
                     "column_key": ck,
                     "label": ck.replace("_", " ").title(),
                     "label_original": label_original,
                     "color": cc,
-                    "region": {
-                        "page": 1,
-                        "x": round(table_x + i * col_w, 4),
-                        "y": round(table_y, 4),
-                        "width": round(col_w, 4),
-                        "height": round(table_h, 4),
-                    },
+                    "bboxes": bboxes,
+                    # Simple fallback region for backward compatibility (first cell)
+                    "region": bboxes[0] if bboxes else None,
                 })
 
             # Build table rows
@@ -291,11 +273,43 @@ def generate_color_regions(
                     translated_value = str(fields.get(ck, ""))
                     # Get the original (Japanese) value from raw_row
                     original_value = str(raw_row.get(ck, ""))
+                    
+                    # Find specific cell match in line_item_regions for this row/column
+                    # Use FUZZY matching for keys (e.g. 'product' vs 'product_name')
+                    cell_reg_matches = [
+                        reg for reg in line_item_regions 
+                        if (
+                            # Match row number exactly
+                            int(reg.get("row_number", 0)) == int(item.get("row_number", 0))
+                            and (
+                                # Match key exactly OR match after slugifying OR match by field key slug
+                                reg.get("field_key") == ck 
+                                or _slugify_key(reg.get("field_key", "")) == ck
+                                or ck in _slugify_key(reg.get("field_key", ""))
+                                or _slugify_key(reg.get("field_key", "")) in ck
+                            )
+                        )
+                    ]
+                    
+                    cell_bboxes = []
+                    for reg in cell_reg_matches:
+                        if _is_valid_bbox(reg):
+                            # Tightened padding for table cells
+                            pad_x, pad_y = 0.001, 0.001
+                            cell_bboxes.append({
+                                "page": int(reg.get("page", 1)),
+                                "x": round(max(0, float(reg["x"]) - pad_x), 5),
+                                "y": round(max(0, float(reg["y"]) - pad_y), 5),
+                                "width": round(min(1.0, float(reg["width"]) + (pad_x * 2)), 5),
+                                "height": round(min(1.0, float(reg["height"]) + (pad_y * 2)), 5),
+                            })
+
                     cells.append({
                         "column_key": ck,
                         "value": translated_value,
                         "value_original": original_value,
                         "color": cc,
+                        "bboxes": cell_bboxes
                     })
                 table_rows.append({
                     "row_number": item.get("row_number", 0),

@@ -152,10 +152,10 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
             {/* ── FIELDS SECTION: Original + Translated ──────── */}
             {headerRegions.length > 0 ? (
               <div className="mb-6 space-y-5">
-                {/* ── ORIGINAL FIELDS (Japanese values) ────────── */}
+                {/* ── EXTRACTED FIELDS (Native values) ───────────── */}
                 <div>
                   <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
-                    Original Fields
+                    Extracted Fields
                   </div>
                   <div className="space-y-2">
                     {headerRegions.map((hr) => (
@@ -178,51 +178,19 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
                             <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8BA0C0]">
                               {hr.label}
                             </span>
-                            <span className="text-xs font-semibold text-[#74D6BA]">
-                              {hr.confidence}%
-                            </span>
+                            <div className="flex items-center gap-2">
+                              {hr.status === "unmapped" && (
+                                <span className="rounded bg-[#2D3D59] px-1.5 py-0.5 text-[9px] font-bold text-[#8BA0C0]">
+                                  NOT MAPPED
+                                </span>
+                              )}
+                              <span className="text-xs font-semibold text-[#74D6BA]">
+                                {hr.confidence}%
+                              </span>
+                            </div>
                           </div>
                           <div className="mt-1 text-base font-semibold text-ink">
                             {hr.value_original || hr.value || "Not detected"}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* ── TRANSLATED FIELDS (English values) ─────────── */}
-                <div>
-                  <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
-                    Translated Fields
-                  </div>
-                  <div className="space-y-2">
-                    {headerRegions.map((hr) => (
-                      <button
-                        key={`trans-field-${hr.field_key}`}
-                        type="button"
-                        className="group flex w-full items-stretch overflow-hidden rounded-2xl border border-[#25344C] bg-[#182233]/80 text-left transition hover:border-[#3A5070]"
-                        onMouseEnter={() => {
-                          setActiveFieldKey(hr.field_key);
-                          setActiveColumnKey(null);
-                        }}
-                        onMouseLeave={() => setActiveFieldKey(null)}
-                      >
-                        <div
-                          className="w-[5px] shrink-0 transition-all group-hover:w-[7px]"
-                          style={{ backgroundColor: hr.color }}
-                        />
-                        <div className="flex-1 px-4 py-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8BA0C0]">
-                              {hr.label}
-                            </span>
-                            <span className="text-xs font-semibold text-[#74D6BA]">
-                              {hr.confidence}%
-                            </span>
-                          </div>
-                          <div className="mt-1 text-base font-semibold text-ink">
-                            {hr.value || "Not detected"}
                           </div>
                         </div>
                       </button>
@@ -260,10 +228,10 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
             {/* ── TABLE SECTION: Original (Japanese) + Translated ─ */}
             {tableColumns.length > 0 && tableRows.length > 0 ? (
               <div className="space-y-5">
-                {/* ── ORIGINAL TABLE (Japanese column headers) ──── */}
+                {/* ── LINE ITEMS (Native values) ──────────────── */}
                 <div className="rounded-[20px] border border-[#25344C] bg-[#182233]/70 p-4">
                   <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
-                    Line Items — Original Table
+                    Line Items
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-sm">
@@ -314,76 +282,6 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
                                     style={{ backgroundColor: cell.color }}
                                   />
                                   <span>{cell.value_original || cell.value || "—"}</span>
-                                </div>
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  {tableRows.length > 0 ? (
-                    <div className="mt-3 text-xs text-[#6A82A3]">
-                      {tableRows.length} row{tableRows.length !== 1 ? "s" : ""} ·
-                      Hover a column header to highlight on document
-                    </div>
-                  ) : null}
-                </div>
-
-                {/* ── TRANSLATED TABLE (English column headers) ──── */}
-                <div className="rounded-[20px] border border-[#25344C] bg-[#182233]/70 p-4">
-                  <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
-                    Line Items — Translated Table
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-sm">
-                      <thead>
-                        <tr>
-                          {tableColumns.map((col) => (
-                            <th
-                              key={`trans-h-${col.column_key}`}
-                              className="group cursor-pointer border-b border-[#2B3E58] px-3 py-2.5 text-left"
-                              onMouseEnter={() => {
-                                setActiveColumnKey(col.column_key);
-                                setActiveFieldKey(null);
-                              }}
-                              onMouseLeave={() => setActiveColumnKey(null)}
-                            >
-                              <div className="flex items-center gap-2">
-                                <div
-                                  className="h-4 w-[4px] shrink-0 rounded-sm transition-all group-hover:w-[6px]"
-                                  style={{ backgroundColor: col.color }}
-                                />
-                                <span className="text-[11px] font-bold uppercase tracking-wider text-[#A0B6D3]">
-                                  {col.label}
-                                </span>
-                              </div>
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {tableRows.map((row, rowIdx) => (
-                          <tr
-                            key={`trans-row-${row.row_number}-${rowIdx}`}
-                            className="border-b border-[#1E2D42] transition hover:bg-[#1B2940]"
-                          >
-                            {row.cells.map((cell, cellIdx) => (
-                              <td
-                                key={`trans-${row.row_number}-${cell.column_key}-${cellIdx}`}
-                                className="px-3 py-2.5 text-[#D4E0F0]"
-                                onMouseEnter={() => {
-                                  setActiveColumnKey(cell.column_key);
-                                  setActiveFieldKey(null);
-                                }}
-                                onMouseLeave={() => setActiveColumnKey(null)}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <div
-                                    className="h-3 w-[3px] shrink-0 rounded-sm"
-                                    style={{ backgroundColor: cell.color }}
-                                  />
-                                  <span>{cell.value || "—"}</span>
                                 </div>
                               </td>
                             ))}

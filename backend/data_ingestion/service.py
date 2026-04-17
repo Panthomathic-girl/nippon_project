@@ -76,12 +76,16 @@ async def _process_document_pipeline(
 
         print(f"\n📄 Parsed: {original_filename} ({ext}) — confidence: {parsed_dict.get('confidence_score', 'N/A')}%")
 
-        # ── Step 4: Translate to English ──
-        # ALL file types go through translation now.
-        # - Digital PDFs, Word, Excel, XML: text is in original language → translate
-        # - Scanned PDFs, Images: Vision OCR now returns original language → translate
-        # The translator checks 'is_already_english' and skips if content is already English.
-        parsed_dict = await translate_to_english(parsed_dict, target_language=target_language)
+        # ── Step 4: Skip translation (Client requirement: Native-only for 100% accuracy) ──
+        # Translation is bypassed to ensure maximum fidelity to the source document.
+        # Original language text and tables are preserved from the parser.
+        metadata = parsed_dict.get("metadata", {}) or {}
+        if "text" in parsed_dict:
+            metadata["text_original"] = parsed_dict["text"]
+        if "tables" in parsed_dict:
+            metadata["tables_original"] = parsed_dict["tables"]
+        parsed_dict["metadata"] = metadata
+        # parsed_dict = await translate_to_english(parsed_dict, target_language=target_language)
 
         # ── Step 5: Classify the document ──
         text_for_classification = parsed_dict.get("text", "") or ""

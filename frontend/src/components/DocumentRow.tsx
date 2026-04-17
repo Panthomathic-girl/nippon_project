@@ -98,10 +98,12 @@ type DocumentRowProps = {
 
 export function DocumentRow({ document, highlighted, onView, onDelete }: DocumentRowProps) {
   const confidence = getDocumentConfidence(document);
-  const fieldsCount =
-    (document.raw_content?.normalized_fields?.length ?? 0) +
-    (document.raw_content?.dynamic_fields?.length ?? 0) +
-    (document.raw_content?.line_items?.length ?? 0);
+  const colorRegions = document.raw_content?.color_regions;
+  const fieldsCount = colorRegions 
+    ? (colorRegions.header_regions?.length ?? 0) + (colorRegions.table_rows?.length ?? 0)
+    : (document.raw_content?.normalized_fields?.length ?? 0) +
+      (document.raw_content?.dynamic_fields?.length ?? 0) +
+      (document.raw_content?.line_items?.length ?? 0);
 
   return (
     <div

@@ -150,17 +150,12 @@ class PDFParser(BaseParser):
                     }
                 )
 
-                # Detect if handwritten and apply appropriate pre-processing
-                is_handwritten = detect_is_handwritten(raw_image_bytes)
-                if is_handwritten:
-                    processed_bytes = preprocess_for_handwritten(raw_image_bytes)
-                    print(f"  ✍️  Page {page_num + 1}: Handwritten document detected, applying enhanced pre-processing")
-                else:
-                    processed_bytes = preprocess_image_bytes(raw_image_bytes)
-                    print(f"  📄 Page {page_num + 1}: Typed document, applying standard pre-processing")
+                # Apply unified high-fidelity pre-processing
+                processed_bytes = preprocess_image_bytes(raw_image_bytes)
+                print(f"  📄 Page {page_num + 1}: Applying high-fidelity pre-processing...")
 
                 # Step 2: OCR + Structure (in ORIGINAL language — no translation!)
-                page_data = await self._ocr_and_structure(processed_bytes, page_num, is_handwritten)
+                page_data = await self._ocr_and_structure(processed_bytes, page_num)
                 if page_data:
                     all_results.append(page_data)
 
@@ -185,7 +180,7 @@ class PDFParser(BaseParser):
             )
 
     async def _ocr_and_structure(
-        self, image_bytes: bytes, page_num: int, is_handwritten: bool, max_retries: int = 2
+        self, image_bytes: bytes, page_num: int, is_handwritten: bool = False, max_retries: int = 2
     ) -> dict:
         """
         OCR + Structure extraction in ORIGINAL language.
@@ -193,7 +188,7 @@ class PDFParser(BaseParser):
         Retries only on parse failure, not on confidence threshold.
         """
         for attempt in range(max_retries + 1):
-            prompt = self._build_ocr_prompt(page_num, is_handwritten, attempt > 0)
+            prompt = self._build_ocr_prompt(page_num, False, attempt > 0)
             use_json_mode = attempt < 2  # First 2 attempts use JSON mode
 
             try:
@@ -338,10 +333,9 @@ Return a JSON object with this structure:
   "document_title": "exact title as written (e.g. 発注書)",
   "supplier": "supplier/seller company name as written",
   "buyer": "buyer/customer company name as written",
-  "date_1_label": "label of first date field as written",
-  "date_1_value": "value of first date field",
-  "date_2_label": "label of second date field as written (if any)",
-  "date_2_value": "value of second date field (if any)",
+  "document_date": "primary document date",
+  "delivery_date": "delivery date if shown",
+  "due_date": "payment due date if shown",
   "delivery_destination": "delivery address as written",
   "contact_info": "phone/fax numbers as written",
   "person_in_charge": "name of person in charge",
@@ -366,30 +360,13 @@ Return a JSON object with this structure:
 ],
 "source_regions": {{
   "fields": [
-    {{
-      "field_key": "supplier",
-      "label": "supplier",
-      "text": "exact source text from the page",
-      "page": {page_num + 1},
-      "x": 0.10,
-      "y": 0.12,
-      "width": 0.18,
-      "height": 0.03,
-      "normalized": true
-    }}
+    {{ "field_key": "supplier", "text": "exact source text", "page": {page_num + 1}, "x": 100, "y": 120, "width": 180, "height": 30 }}
   ],
   "line_items": [
-    {{
-      "row_number": 1,
-      "field_key": "product_name",
-      "text": "exact source text from the row",
-      "page": {page_num + 1},
-      "x": 0.09,
-      "y": 0.32,
-      "width": 0.24,
-      "height": 0.04,
-      "normalized": true
-    }}
+    {{ "row_number": 1, "field_key": "product_name", "text": "exact source text", "page": {page_num + 1}, "x": 90, "y": 320, "width": 240, "height": 40 }}
+  ],
+  "fragments": [
+    {{ "text": "all detected text blocks", "x": 100, "y": 100, "width": 200, "height": 50 }}
   ]
 }},
 "confidence_score": 85,

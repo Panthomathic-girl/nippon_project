@@ -58,7 +58,9 @@ export type HeaderRegion = {
   value_original: string;
   color: string;
   confidence: number;
-  region: RegionRect;
+  region: RegionRect | null;
+  bboxes: RegionRect[];
+  status: "mapped" | "unmapped";
 };
 
 export type TableColumn = {
@@ -66,7 +68,8 @@ export type TableColumn = {
   label: string;
   label_original?: string;
   color: string;
-  region: RegionRect;
+  region: RegionRect | null;
+  bboxes: RegionRect[];
 };
 
 export type TableCell = {
@@ -74,6 +77,7 @@ export type TableCell = {
   value: string;
   value_original?: string;
   color: string;
+  bboxes?: RegionRect[];
 };
 
 export type TableRow = {

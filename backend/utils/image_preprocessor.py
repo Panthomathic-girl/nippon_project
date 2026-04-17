@@ -10,7 +10,8 @@ from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 def preprocess_image_bytes(image_bytes: bytes, dpi: int = 300) -> bytes:
     """
-    Standard balanced pre-processing for typed documents.
+    Unified high-fidelity pre-processing.
+    Optimized for sharp printed text while maintaining enough contrast for legible handwriting.
     """
     img = Image.open(io.BytesIO(image_bytes))
     if img.mode != "L":
@@ -18,12 +19,13 @@ def preprocess_image_bytes(image_bytes: bytes, dpi: int = 300) -> bytes:
     else:
         gray = img.copy()
 
-    # Contrast and brightness normalization
-    gray = ImageEnhance.Contrast(gray).enhance(1.8)
-    gray = ImageEnhance.Brightness(gray).enhance(1.1)
+    # Contrast enhancement (balanced for OCR logic)
+    # We use a moderate 1.5x boost to avoid burning out faint strokes
+    gray = ImageEnhance.Contrast(gray).enhance(1.5)
     
-    # Sharpness enhancement
-    final = gray.filter(ImageFilter.UnsharpMask(radius=2, percent=150, threshold=3))
+    # Advanced Sharpening (Unsharp Mask)
+    # This keeps characters crisp for mapping without the 'bloating' of a MinFilter
+    final = gray.filter(ImageFilter.UnsharpMask(radius=1.5, percent=180, threshold=2))
     
     final_rgb = final.convert("RGB")
     buf = io.BytesIO()
@@ -33,32 +35,10 @@ def preprocess_image_bytes(image_bytes: bytes, dpi: int = 300) -> bytes:
 
 def preprocess_for_handwritten(image_bytes: bytes) -> bytes:
     """
-    Maximum enhancement for handwritten or extremely faint documents.
+    Fallback for manual override or known low-quality scans.
+    Uses unified pipeline as the new baseline to avoid destructive binarization.
     """
-    img = Image.open(io.BytesIO(image_bytes))
-    if img.mode != "L":
-        gray = img.convert("L")
-    else:
-        gray = img.copy()
-
-    # Dramatic contrast and sharpening
-    gray = ImageEnhance.Contrast(gray).enhance(3.0)
-    gray = ImageEnhance.Sharpness(gray).enhance(4.0)
-
-    # Thresholding
-    threshold = 140
-    binarized = gray.point(lambda x: 255 if x > threshold else 0, mode="1")
-
-    # Dilate slightly to connect broken strokes (using MaxFilter)
-    dilated = binarized.filter(ImageFilter.MaxFilter(3)) # Actually erodes black on white if background is white
-    # Wait, MaxFilter is Dilate for bright pixels. For black text on white background, 
-    # we want MinFilter to thicken the black.
-    thickened = binarized.filter(ImageFilter.MinFilter(3))
-
-    final_rgb = thickened.convert("RGB")
-    buf = io.BytesIO()
-    final_rgb.save(buf, format="PNG", optimize=True)
-    return buf.getvalue()
+    return preprocess_image_bytes(image_bytes)
 
 
 def image_bytes_to_base64(image_bytes: bytes) -> str:
@@ -68,23 +48,8 @@ def image_bytes_to_base64(image_bytes: bytes) -> str:
 
 def detect_is_handwritten(image_bytes: bytes) -> bool:
     """
-    More sensitive handwriting detection.
-    Handwritten docs have a higher distribution of mid-gray levels 
-    due to varied pressure and slant.
+    [DISCONTINUED] Neutralized pixel-ratio heuristic.
+    Returning False to favor the high-fidelity unified pipeline.
+    If handwriting is present, Vision AI handles it natively in the main OCR call.
     """
-    img = Image.open(io.BytesIO(image_bytes))
-    if img.mode != "L":
-        img = img.convert("L")
-
-    histogram = img.histogram()
-    total_pixels = sum(histogram)
-    if total_pixels == 0: return False
-
-    # Count pixels that are NOT backgrounds (typical background > 200)
-    # and NOT solid black (typical black < 50)
-    ink_pixels = sum(histogram[50:200])
-    ink_ratio = ink_pixels / total_pixels
-
-    # Lowered threshold to 5% — even a small amount of handwriting 
-    # should trigger the enhanced pipeline
-    return ink_ratio > 0.05
+    return False

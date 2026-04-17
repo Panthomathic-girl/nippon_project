@@ -254,15 +254,25 @@ def _normalize_line_items(raw_line_items: Any, tables: list[Any], confidence: in
 def _normalize_bbox(region: dict[str, Any]) -> dict[str, Any] | None:
     try:
         page = int(region.get("page") or 1)
-        x = float(region.get("x"))
-        y = float(region.get("y"))
-        width = float(region.get("width"))
-        height = float(region.get("height"))
+        x = float(region.get("x", 0))
+        y = float(region.get("y", 0))
+        width = float(region.get("width", 0))
+        height = float(region.get("height", 0))
     except (TypeError, ValueError):
         return None
 
     if width <= 0 or height <= 0:
         return None
+
+    # Logic to handle [0-1], [0-100] (%), or [0-1000] (Gemini standard)
+    # If any value is > 1.1, we assume it's NOT in 0-1 range.
+    if any(v > 1.1 for v in [x, y, width, height]):
+        if any(v > 100 for v in [x, y, width, height]):
+            # Assume 0-1000 range
+            x, y, width, height = x/1000.0, y/1000.0, width/1000.0, height/1000.0
+        else:
+            # Assume 0-100 percentage range
+            x, y, width, height = x/100.0, y/100.0, width/100.0, height/100.0
 
     def clamp(value: float) -> float:
         return max(0.0, min(1.0, round(value, 6)))
@@ -273,7 +283,7 @@ def _normalize_bbox(region: dict[str, Any]) -> dict[str, Any] | None:
         "y": clamp(y),
         "width": clamp(width),
         "height": clamp(height),
-        "normalized": bool(region.get("normalized", True)),
+        "normalized": True,
         "text": _clean_value(region.get("text", "")),
         "label": _clean_value(region.get("label", "")),
         "field_key": _clean_value(region.get("field_key", "")),
@@ -281,22 +291,20 @@ def _normalize_bbox(region: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _dedupe_boxes(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not boxes:
+        return []
+    # Deduplicate based on rounded coordinates to prevent "two shades" from jitter
     deduped: list[dict[str, Any]] = []
     seen: set[str] = set()
     for box in boxes:
-        signature = json.dumps(
-            {
-                "page": box.get("page"),
-                "x": box.get("x"),
-                "y": box.get("y"),
-                "width": box.get("width"),
-                "height": box.get("height"),
-                "text": box.get("text", ""),
-                "field_key": box.get("field_key", ""),
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-        )
+        # Use a 0.002 tolerance (roughly 2 pixels on a 1000px page)
+        rx = round(float(box.get("x", 0)), 3)
+        ry = round(float(box.get("y", 0)), 3)
+        rw = round(float(box.get("width", 0)), 3)
+        rh = round(float(box.get("height", 0)), 3)
+        p = int(box.get("page", 1))
+        
+        signature = f"{p}-{rx}-{ry}-{rw}-{rh}"
         if signature in seen:
             continue
         seen.add(signature)
@@ -313,7 +321,8 @@ def _tokenize_for_match(value: Any) -> list[str]:
     return [token for token in _clean_match_text(value).split(" ") if token]
 
 
-def _region_matches_field(region: dict[str, Any], field: dict[str, Any]) -> bool:
+def _region_matches_field(region: dict[str, Any], field: dict[str, Any], category: str = "common") -> bool:
+    # 1. Direct Key/Label Slug Match
     region_keys = {
         _slugify_key(region.get("field_key", "")),
         _slugify_key(region.get("label", "")),
@@ -325,65 +334,143 @@ def _region_matches_field(region: dict[str, Any], field: dict[str, Any]) -> bool
     if region_keys & field_keys:
         return True
 
+    # 2. Alias-based Fuzzy Match (High Precision)
+    # Check if ANY alias for the field key matches ANY region key/label
+    field_key = field.get("key", "")
+    aliases = set([field_key]) | set(FIELD_ALIASES.get(field_key, []))
+    slug_aliases = {_slugify_key(a) for a in aliases}
+    
+    if region_keys & slug_aliases:
+        return True
+
+    # 3. Value-based text match (Fallback)
     region_text = _clean_match_text(region.get("text", ""))
     value_candidates = [
         _clean_match_text(field.get("value_original", "")),
         _clean_match_text(field.get("value", "")),
-        _clean_match_text(field.get("value_english", "")),
     ]
     return bool(region_text and any(candidate and candidate in region_text for candidate in value_candidates))
 
 
-def _index_word_boxes(word_boxes: list[dict[str, Any]]) -> dict[int, list[dict[str, Any]]]:
+def _index_word_boxes(metadata: dict[str, Any]) -> dict[int, list[dict[str, Any]]]:
     index: dict[int, list[dict[str, Any]]] = {}
-    for box in word_boxes or []:
+    
+    # 1. Harvest from digital word_boxes (PDF only)
+    for box in metadata.get("word_boxes") or []:
         normalized = _normalize_bbox(box)
-        if not normalized:
-            continue
-        normalized["text"] = _clean_value(box.get("text", ""))
-        index.setdefault(normalized["page"], []).append(normalized)
+        if normalized:
+            index.setdefault(normalized["page"], []).append(normalized)
+            
+    # 2. Harvest from Vision AI fragments (Scanned Image/PDF)
+    # This is the "Master Map" used for force-mapping
+    source_regions = metadata.get("source_regions") or {}
+    fragments = source_regions.get("fragments") or []
+    for frag in fragments:
+        normalized = _normalize_bbox(frag)
+        if normalized:
+            # CRITICAL: Must preserve text to allow force-mapping search
+            normalized["text"] = _clean_match_text(frag.get("text", ""))
+            index.setdefault(normalized["page"], []).append(normalized)
+            
     return index
 
 
-def _find_boxes_for_text(value: Any, word_box_index: dict[int, list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    tokens = _tokenize_for_match(value)
-    if not tokens:
+def _normalize_for_search(text: Any) -> str:
+    """
+    Remove all non-alphanumeric characters for a robust 'elastic' search.
+    PO-2026-015 -> po2026015
+    """
+    return re.sub(r"[^\w\u3040-\u30ff\u3400-\u9fff]+", "", str(text or ""), flags=re.UNICODE).lower()
+
+
+def _find_boxes_for_text(value: Any, word_box_index: dict[int, list[dict[str, Any]]], preferred_center: tuple[float, float] | None = None) -> list[dict[str, Any]]:
+    """
+    Search for all occurrences of the extracted 'value' and return the one
+    best matching or geometrically closest to the preferred_center (x, y).
+    """
+    target = _normalize_for_search(value)
+    if not target or len(target) < 2:
         return []
+
+    best_match = []
+    min_distance = float("inf")
 
     for page in sorted(word_box_index):
         page_boxes = word_box_index[page]
-        page_tokens = [_clean_match_text(box.get("text", "")) for box in page_boxes]
-        token_count = len(tokens)
+        page_stream = ""
+        box_indices_by_char: list[int] = []
+        
+        for box_idx, box in enumerate(page_boxes):
+            content = box.get("text", "")
+            norm_content = _normalize_for_search(content)
+            if not norm_content:
+                continue
+            page_stream += norm_content
+            box_indices_by_char.extend([box_idx] * len(norm_content))
+            
+        # Find ALL matches using regex/find iteration
+        import re
+        for match in re.finditer(re.escape(target), page_stream):
+            match_start = match.start()
+            match_end = match.end()
+            
+            # Map chars back to boxes
+            # (Use set then sort for unique contributing boxes)
+            indices = sorted(list(set(box_indices_by_char[match_start:match_end])))
+            candidate_boxes = [page_boxes[idx] for idx in indices]
+            
+            if not candidate_boxes:
+                continue
 
-        if token_count == 1:
-            for idx, page_token in enumerate(page_tokens):
-                if page_token == tokens[0] or tokens[0] in page_token:
-                    return [page_boxes[idx]]
-            continue
+            if preferred_center is None:
+                # If no preference, return the first one as before
+                return candidate_boxes
 
-        for start in range(0, len(page_tokens) - token_count + 1):
-            window = page_tokens[start : start + token_count]
-            if window == tokens:
-                matched = page_boxes[start : start + token_count]
-                x = min(box["x"] for box in matched)
-                y = min(box["y"] for box in matched)
-                right = max(box["x"] + box["width"] for box in matched)
-                bottom = max(box["y"] + box["height"] for box in matched)
-                return [
-                    {
-                        "page": page,
-                        "x": round(x, 6),
-                        "y": round(y, 6),
-                        "width": round(right - x, 6),
-                        "height": round(bottom - y, 6),
-                        "normalized": True,
-                        "text": str(value),
-                        "field_key": "",
-                        "label": "",
-                    }
-                ]
+            # Calculate geometric center of this candidate cluster
+            cx = sum(b.get("x", 0) + b.get("width", 0)/2 for b in candidate_boxes) / len(candidate_boxes)
+            cy = sum(b.get("y", 0) + b.get("height", 0)/2 for b in candidate_boxes) / len(candidate_boxes)
+            
+            dist = (cx - preferred_center[0])**2 + (cy - preferred_center[1])**2
+            
+            # EXCLUSIVITY GUARD: If the match is in a completely different quadrant
+            # (e.g., distance > 0.15 normalized), it's likely a duplicate we should ignore.
+            if dist > 0.15:
+                continue
 
-    return []
+            if dist < min_distance:
+                min_distance = dist
+                best_match = candidate_boxes
+
+    return best_match
+
+def _expand_to_cluster(boxes: list[dict[str, Any]], page_boxes: list[dict[str, Any]], field: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Search for neighboring label text (e.g., 'Invoice No:') near the matched value.
+    This creates the 'Full Coverage' highlight the user requested.
+    """
+    if not boxes or not field.get("label"):
+        return boxes
+        
+    label_norm = _normalize_for_search(field.get("label", ""))
+    if not label_norm or len(label_norm) < 3:
+        return boxes
+        
+    # Get the bounding box of the current match
+    first = boxes[0]
+    fx, fy = first.get("x", 0), first.get("y", 0)
+    
+    # Simple heuristic: Look for boxes on the same horizontal cluster (y-proximity)
+    # and immediately to the left (x-proximity)
+    extra_boxes = []
+    for box in page_boxes:
+        bx, by = box.get("x", 0), box.get("y", 0)
+        # Same row (within 1% height) and within 30% width of the match
+        if abs(by - fy) < 0.01 and 0 < (fx - bx) < 0.3:
+            content = _normalize_for_search(box.get("text", ""))
+            if content and (content in label_norm or label_norm in content):
+                extra_boxes.append(box)
+                
+    return _dedupe_boxes(extra_boxes + boxes)
 
 
 def _attach_source_regions(
@@ -397,22 +484,37 @@ def _attach_source_regions(
         source_regions = {}
     field_regions = [region for region in (source_regions.get("fields") or []) if isinstance(region, dict)]
     line_item_regions = [region for region in (source_regions.get("line_items") or []) if isinstance(region, dict)]
-    word_box_index = _index_word_boxes(metadata.get("word_boxes") or [])
+    word_box_index = _index_word_boxes(metadata)
 
     for field in normalized_fields + dynamic_fields:
-        matched_boxes = [
-            box for region in field_regions
-            if (box := _normalize_bbox(region)) and _region_matches_field(region, field)
-        ]
-        if not matched_boxes:
-            for candidate in (
-                field.get("value_original"),
-                field.get("value"),
-                field.get("value_english"),
-            ):
-                matched_boxes = _find_boxes_for_text(candidate, word_box_index)
-                if matched_boxes:
+        # Aggressive Cluster Mapping: Check AI-provided regions AND Master Map
+        matched_boxes = []
+        
+        # Determine the AI's "preferred" center for proximity search
+        preferred_center = None
+        for region in field_regions:
+            if _region_matches_field(region, field):
+                box = _normalize_bbox(region)
+                if box:
+                    preferred_center = (box["x"] + box["width"]/2, box["y"] + box["height"]/2)
+                    matched_boxes.append(box)
                     break
+
+        # Master Map Search (OCR Force-Mapping with geometric proximity)
+        for candidate in (
+            field.get("value_original"),
+            field.get("value"),
+        ):
+            if not candidate or len(str(candidate)) < 2: 
+                continue
+            ocr_boxes = _find_boxes_for_text(str(candidate), word_box_index, preferred_center=preferred_center)
+            if ocr_boxes:
+                # Resolve ambiguity: Preferred match found near the AI's suggested spot
+                normalized_page = ocr_boxes[0].get("page", 1)
+                expanded = _expand_to_cluster(ocr_boxes, word_box_index.get(normalized_page, []), field)
+                matched_boxes.extend(expanded)
+                break
+
         field["bounding_boxes"] = _dedupe_boxes(matched_boxes)
 
     for row in line_items:
@@ -508,35 +610,22 @@ async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_ty
 
     glossary = build_glossary_prompt_section()
     
-    # Determine if target is English for language-specific instructions
-    is_english = target_language.lower().strip() == "english"
-    
-    if is_english:
-        value_instruction = '- In line_items "fields", put TRANSLATED ENGLISH values for ALL cell values. Transliterate ALL katakana product names to English (e.g., ファインウレタン → Fine Urethane, シリコンセラ → Silicone Cera). Do NOT leave ANY Japanese characters in "fields" values.'
-        company_instruction = '- Company names: Use glossary. 日本ペイント = "Nippon Paint", NOT "Japan Paint".'
-    else:
-        value_instruction = f'- In line_items "fields", put TRANSLATED {target_language.upper()} values for ALL cell values. Transliterate ALL katakana product names to {target_language}. Do NOT leave ANY Japanese characters in "fields" values.'
-        company_instruction = f'- Company names: Transliterate properly into {target_language}. Keep well-known international names as-is.'
+    # Instruction focuses on high-accuracy native extraction
+    value_instruction = '- Extract ALL values in their ORIGINAL language exactly as they appear in the document. Do NOT translate. Preserving character-for-character fidelity is mandatory for 100% accuracy.'
+    company_instruction = '- Company names: Use the official name as written in the document. Do NOT normalize or translate.'
 
-    prompt = f"""You are building a dynamic extraction schema for a Japanese business document (paint/coating industry).
-Translate all extracted values into **{target_language}**.
-
-{glossary}
-
-Create a normalized field list and a dynamic field schema from the content.
+    prompt = f"""You are a high-precision data extraction engine for specialized business documents (paint/coating industry).
+Your goal is 100% ACCURACY in converting unstructured content into structured JSON in its NATIVE language.
 
 Rules:
-- Use standard keys when obvious: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, currency, payment_terms, total_amount, notes, document_number, document_date.
-{company_instruction}
-- Product names: Transliterate from katakana, do NOT literally translate.
-- Put document-level extras that do not fit standard keys into dynamic_fields.
-- Do NOT put internal metadata keys (source, extraction_method, etc.) into dynamic_fields.
-- Keep line items separate in line_items.
-{value_instruction}
-- In line_items "raw_row", put the ORIGINAL JAPANESE values exactly as they appear in the source document.
-- Report ACTUAL confidence (50-100). Do NOT inflate.
-- Return ONLY valid JSON.
-- The "summary" field MUST be written in **{target_language}**.
+1. {value_instruction}
+2. {company_instruction}
+3. Standard keys use: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, currency, payment_terms, total_amount, notes, document_number, document_date.
+4. Product names/codes: Extract EXACTLY as written (Katakana, Kanji, or Alphanumeric). Do NOT transliterate or translate.
+5. line_items: Extract every row precisely. The "fields" and "raw_row" should contain the SAME native values.
+6. The "summary" field MUST be written in the **SAME ORIGINAL LANGUAGE** as the document.
+7. Report TRUE confidence (50-100) based on OCR quality.
+8. RETURN ONLY VALID JSON.
 
 JSON format:
 {{
@@ -688,6 +777,8 @@ def _sanitize_ai_normalized_fields(
 
 def _sanitize_ai_dynamic_fields(fields: list[dict[str, Any]], confidence: int) -> list[dict[str, Any]]:
     sanitized: list[dict[str, Any]] = []
+    # Avoid leaking raw technical data into the client-facing UI
+    FORBIDDEN_DYNAMIC_KEYS = {"fragments", "source_regions", "text_original", "confidence_score", "tables_original", "extracted_json"}
 
     for field in fields:
         raw_key = str(field.get("key", "")).strip()
@@ -697,7 +788,7 @@ def _sanitize_ai_dynamic_fields(fields: list[dict[str, Any]], confidence: int) -
             continue
 
         slug_key = _slugify_key(raw_key)
-        if slug_key in IGNORED_KEYS:
+        if slug_key in IGNORED_KEYS or slug_key in FORBIDDEN_DYNAMIC_KEYS:
             continue
 
         sanitized.append(
@@ -878,7 +969,9 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
                 continue
 
             slug_key = _slugify_key(leaf_key)
-            if slug_key in IGNORED_KEYS or slug_key in consumed_dynamic_keys:
+            # Avoid leaking technical data like 'fragments' or 'extracted_json'
+            FORBIDDEN_DYNAMIC_KEYS = {"fragments", "source_regions", "text_original", "confidence_score", "tables_original", "extracted_json"}
+            if slug_key in IGNORED_KEYS or slug_key in consumed_dynamic_keys or slug_key in FORBIDDEN_DYNAMIC_KEYS:
                 continue
             # Skip dynamic fields with very short or meaningless values
             if isinstance(value, str) and len(value.strip()) < 2:

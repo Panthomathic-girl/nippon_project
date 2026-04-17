@@ -213,7 +213,7 @@ DOCUMENT TEXT:
 {table_text}
 
 RETURN ONLY RAW JSON with this structure:
-{"category": "purchase_order or invoice or others", "confidence": 85, "reason": "brief explanation"}"""
+{{"category": "purchase_order or invoice or others", "confidence": 85, "reason": "brief explanation"}}"""
 
         try:
             config_params = {

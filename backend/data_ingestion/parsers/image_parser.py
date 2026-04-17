@@ -56,14 +56,9 @@ class ImageParser(BaseParser):
             }
             mime = mime_map.get(ext, "image/jpeg")
 
-            # Detect handwritten vs typed and pre-process accordingly
-            is_handwritten = detect_is_handwritten(raw_bytes)
-            if is_handwritten:
-                processed_bytes = preprocess_for_handwritten(raw_bytes)
-                print("  ✍️  Handwritten document detected, applying enhanced pre-processing")
-            else:
-                processed_bytes = preprocess_image_bytes(raw_bytes)
-                print("  📄 Typed document, applying standard pre-processing")
+            # Apply unified high-fidelity pre-processing
+            processed_bytes = preprocess_image_bytes(raw_bytes)
+            print("  📄 Applying high-fidelity pre-processing...")
 
             image_b64 = image_bytes_to_base64(processed_bytes)
             image = Image.open(io.BytesIO(processed_bytes))
@@ -77,7 +72,7 @@ class ImageParser(BaseParser):
             ]
 
             # OCR + Structure in ORIGINAL language
-            data = await self._ocr_with_retry(processed_bytes, mime, is_handwritten)
+            data = await self._ocr_with_retry(processed_bytes, mime)
 
             if not data:
                 return ParsedContent(
@@ -110,7 +105,7 @@ class ImageParser(BaseParser):
                     "date": header_fields.get("date_1_value", ""),
                     "notes": header_fields.get("notes", ""),
                     "text_original": text_original,
-                    "is_handwritten": is_handwritten,
+                    "is_handwritten": False,  # No longer binary-forced by heuristic
                     "page_dimensions": page_dimensions,
                     "source_regions": source_regions,
                     "extracted_json": {
@@ -135,11 +130,11 @@ class ImageParser(BaseParser):
             )
 
     async def _ocr_with_retry(
-        self, image_bytes: bytes, mime: str, is_handwritten: bool, max_retries: int = 3
+        self, image_bytes: bytes, mime: str, is_handwritten: bool = False, max_retries: int = 3
     ) -> dict:
         """OCR with retry on parse failure. Tries JSON mode first, then plain text mode."""
         for attempt in range(max_retries + 1):
-            prompt = self._build_ocr_prompt(is_handwritten, attempt > 0)
+            prompt = self._build_ocr_prompt(False, attempt > 0)
             use_json_mode = attempt < 2  # First 2 attempts use JSON mode, then fall back
 
             try:
@@ -271,14 +266,15 @@ Return a JSON object with this structure:
 {{"text_original": "Complete verbatim transcription in original language",
 "document_type": "purchase_order or invoice or delivery_note or quotation or other",
 "header_fields": {{
-  "document_number": "exact number",
+  "po_number": "exact PO number if purchase order",
+  "invoice_number": "exact invoice number if invoice",
+  "document_number": "exact general document/reference number",
   "document_title": "exact title as written",
   "supplier": "supplier company as written",
   "buyer": "buyer company as written",
-  "date_1_label": "first date field label",
-  "date_1_value": "first date value",
-  "date_2_label": "second date label if any",
-  "date_2_value": "second date value if any",
+  "document_date": "primary document date",
+  "delivery_date": "delivery date if shown",
+  "due_date": "payment due date if shown",
   "delivery_destination": "address as written",
   "contact_info": "phone/fax",
   "person_in_charge": "name",
@@ -305,29 +301,25 @@ Return a JSON object with this structure:
   "fields": [
     {{
       "field_key": "supplier",
-      "label": "supplier",
-      "text": "exact source text from the image",
+      "text": "exact source text",
       "page": 1,
-      "x": 0.10,
-      "y": 0.12,
-      "width": 0.18,
-      "height": 0.03,
-      "normalized": true
+      "x": 100,
+      "y": 120,
+      "width": 180,
+      "height": 30
     }}
   ],
-  "line_items": [
-    {{
-      "row_number": 1,
-      "field_key": "product_name",
-      "text": "exact source text from the row",
-      "page": 1,
-      "x": 0.09,
-      "y": 0.32,
-      "width": 0.24,
-      "height": 0.04,
-      "normalized": true
-    }}
+  "line_items": [ ... ],
+  "fragments": [
+    {{ "text": "individual block text detected", "x": 100, "y": 100, "width": 200, "height": 50 }}
   ]
 }},
 "confidence_score": 85
-}}"""
+}}
+
+CRITICAL RULES:
+1. You MUST provide coordinates for EVERY field you extract.
+2. Coordinates MUST be integers in the range [0, 1000] (normalized to image dimensions).
+3. Use the format: {{"x": integer, "y": integer, "width": integer, "height": integer}}.
+4. Provide raw 'fragments' for EVERY significant text block detected to ensure 100% mapping coverage.
+"""
