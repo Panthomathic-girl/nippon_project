@@ -2,7 +2,7 @@ from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, De
 from fastapi.responses import FileResponse
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
-import fitz
+# 
 from data_ingestion.schemas import DocumentUploadResponse, DocumentDetailResponse
 from data_ingestion.service import ingest_document, get_document, list_documents, delete_document
 from database.session import get_db
@@ -28,6 +28,20 @@ async def upload_document(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+@router.post("/{document_id}/process", response_model=DocumentUploadResponse)
+async def process_doc(
+    document_id: UUID,
+    target_language: str = Query(default="English"),
+    db: Session = Depends(get_db),
+):
+    """Manually trigger the AI processing pipeline for a pending document."""
+    try:
+        from data_ingestion.service import process_pending_document
+        return await process_pending_document(db, document_id, target_language=target_language)
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
 @router.get("/{document_id}", response_model=DocumentDetailResponse)
 async def read_document(document_id: UUID, db: Session = Depends(get_db)):
     """Retrieve full details and parsed content of a document by ID."""
@@ -43,8 +57,9 @@ async def read_document_file(document_id: UUID, db: Session = Depends(get_db)):
     doc = await get_document(db, document_id)
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
-    if not doc.upload_path:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Original file not available")
+    import os
+    if not doc.upload_path or not os.path.exists(doc.upload_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Original file not found on disk")
     return FileResponse(
         path=doc.upload_path,
         media_type=doc.mime_type or "application/octet-stream",
@@ -62,20 +77,17 @@ async def read_document_preview(
     doc = await get_document(db, document_id)
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
-    if not doc.upload_path:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Original file not available")
+    import os
+    if not doc.upload_path or not os.path.exists(doc.upload_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Original file not found on disk")
 
+    # PDF rendering disabled due to system policy restrictions (no pure Python renderer available)
     if doc.file_type.lower() == "pdf":
-        try:
-            pdf = fitz.open(doc.upload_path)
-            page_index = min(max(page - 1, 0), len(pdf) - 1)
-            pdf_page = pdf.load_page(page_index)
-            pix = pdf_page.get_pixmap(dpi=170, alpha=False)
-            image_bytes = pix.tobytes("png")
-            pdf.close()
-            return Response(content=image_bytes, media_type="image/png")
-        except Exception as exc:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Preview render failed: {exc}") from exc
+        return FileResponse(
+            path=doc.upload_path,
+            media_type="application/pdf",
+            filename=doc.original_filename,
+        )
 
     return FileResponse(
         path=doc.upload_path,

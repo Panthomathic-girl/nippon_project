@@ -1,4 +1,4 @@
-import { Eye, FileText, Globe, LoaderCircle, Trash2 } from "lucide-react";
+import { Eye, FileText, Globe, LoaderCircle, Sparkles, Trash2 } from "lucide-react";
 import clsx from "clsx";
 import type { DocumentRecord, PendingUpload } from "../types";
 import { SUPPORTED_LANGUAGES } from "../types";
@@ -94,9 +94,10 @@ type DocumentRowProps = {
   highlighted?: boolean;
   onView: (document: DocumentRecord) => void;
   onDelete: (document: DocumentRecord) => void;
+  onProcess?: (document: DocumentRecord) => void;
 };
 
-export function DocumentRow({ document, highlighted, onView, onDelete }: DocumentRowProps) {
+export function DocumentRow({ document, highlighted, onView, onDelete, onProcess }: DocumentRowProps) {
   const confidence = getDocumentConfidence(document);
   const colorRegions = document.raw_content?.color_regions;
   const fieldsCount = colorRegions 
@@ -104,6 +105,9 @@ export function DocumentRow({ document, highlighted, onView, onDelete }: Documen
     : (document.raw_content?.normalized_fields?.length ?? 0) +
       (document.raw_content?.dynamic_fields?.length ?? 0) +
       (document.raw_content?.line_items?.length ?? 0);
+
+  const isPending = document.status === "pending";
+  const isEmail = document.source === "email";
 
   return (
     <div
@@ -114,22 +118,31 @@ export function DocumentRow({ document, highlighted, onView, onDelete }: Documen
     >
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-start gap-4">
-          <div className="mt-1 rounded-full border border-[#2B7F75] bg-[#173B3B] p-2 text-[#61D2B3]">
+          <div className={clsx(
+            "mt-1 rounded-full border p-2",
+            isPending ? "border-orange-500/50 bg-orange-500/10 text-orange-400" : "border-[#2B7F75] bg-[#173B3B] text-[#61D2B3]"
+          )}>
             <div className="h-6 w-6 rounded-full border-2 border-current" />
           </div>
           <div>
-            <div className="text-2xl font-semibold text-ink">{document.original_filename}</div>
+            <div className="flex items-center gap-3">
+              <div className="text-2xl font-semibold text-ink">{document.original_filename}</div>
+              {isEmail && (
+                <span className="rounded-full bg-[#2A3B58] px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#7FA3FF]">
+                  📥 Email
+                </span>
+              )}
+            </div>
             <div className="mt-1 text-sm text-mist">{formatBytes(document.file_size_bytes)}</div>
             <div className="mt-4 text-base text-[#58C9B0]">
               {document.status === "parsed" ? (
                 <span>
                   {`Extracted ${fieldsCount || 0} fields`}
                   {confidence ? ` — ${confidence}% confidence` : ""}
-                  {document.raw_content?.language && document.raw_content.language !== "en"
-                    ? ` — ${document.raw_content.language.toUpperCase()}`
-                    : ""}
                   {document.category ? ` — ${formatCategory(document.category)}` : ""}
                 </span>
+              ) : isPending ? (
+                <span className="text-[#F4B043]">Awaiting Review...</span>
               ) : (
                 <span className="text-[#F4B043]">Processing…</span>
               )}
@@ -138,14 +151,25 @@ export function DocumentRow({ document, highlighted, onView, onDelete }: Documen
         </div>
 
         <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => onView(document)}
-            className="inline-flex items-center gap-2 rounded-2xl border border-[#2D3D59] bg-[#1B2638] px-5 py-3 text-sm font-semibold text-ink transition hover:border-[#46648D]"
-          >
-            <Eye className="h-4 w-4" />
-            View Results
-          </button>
+          {isPending ? (
+            <button
+              type="button"
+              onClick={() => onProcess?.(document)}
+              className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#5A9BFF] to-[#62D3C0] px-6 py-3 text-sm font-semibold text-white transition hover:opacity-90"
+            >
+              <Sparkles className="h-4 w-4" />
+              Process Now
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onView(document)}
+              className="inline-flex items-center gap-2 rounded-2xl border border-[#2D3D59] bg-[#1B2638] px-5 py-3 text-sm font-semibold text-ink transition hover:border-[#46648D]"
+            >
+              <Eye className="h-4 w-4" />
+              View Results
+            </button>
+          )}
           <button type="button" onClick={() => onDelete(document)} className="text-[#8498B8]">
             <Trash2 className="h-5 w-5" />
           </button>

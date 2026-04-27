@@ -10,12 +10,13 @@ Key improvements:
 """
 
 import re
-from google import genai
 from groq import Groq
+from utils.ai_client import call_ai_async
 from config import settings
 from utils.json_extractor import extract_json_from_response
 
-# Japanese document type indicators (high confidence signals)
+def get_ai_client():
+    return settings.OPENAI_API_KEY is not None
 PURCHASE_ORDER_SIGNALS_JA = [
     "発注書", "注文書", "発注", "購買注文",
 ]
@@ -38,10 +39,8 @@ INVOICE_SIGNALS_EN = [
 ]
 
 
-def get_gemini_client():
-    if settings.GOOGLE_API_KEY:
-        return genai.Client(api_key=settings.GOOGLE_API_KEY)
-    return None
+def get_ai_client():
+    return settings.OPENAI_API_KEY is not None
 
 
 def _keyword_classify(text: str, metadata: dict) -> dict | None:
@@ -158,15 +157,15 @@ async def classify_document(
     # Stage 1: Keyword classification
     keyword_result = _keyword_classify(extracted_text, metadata)
     if keyword_result and keyword_result["confidence"] >= 85:
-        print(f"  ✅ Classification (keyword): {keyword_result['category']} at {keyword_result['confidence']}%")
+        print(f"  [OK] Classification (keyword): {keyword_result['category']} at {keyword_result['confidence']}%")
         return keyword_result
 
     # Stage 2: LLM classification for ambiguous cases
-    client = get_gemini_client()
+    client = get_ai_client()
     if not client:
         if keyword_result:
             return keyword_result
-        return {"category": "others", "confidence": 50, "reason": "No GOOGLE_API_KEY and no keyword match"}
+        return {"category": "others", "confidence": 50, "reason": "No OPENAI_API_KEY and no keyword match"}
 
     import json
     table_text = ""
@@ -216,41 +215,11 @@ RETURN ONLY RAW JSON with this structure:
 {{"category": "purchase_order or invoice or others", "confidence": 85, "reason": "brief explanation"}}"""
 
         try:
-            config_params = {
-                "temperature": 0.0,
-                "max_output_tokens": 500,
-                "response_mime_type": "application/json",
-            }
-
             try:
-                response = await client.aio.models.generate_content(
-                    model=settings.GEMINI_TEXT_MODEL,
-                    contents=prompt,
-                    config=genai.types.GenerateContentConfig(**config_params)
-                )
+                raw = await call_ai_async(prompt, response_mime_type="application/json")
             except Exception as json_mode_err:
-                if "response_mime_type" in str(json_mode_err).lower() or "json" in str(json_mode_err).lower():
-                    response = await client.aio.models.generate_content(
-                        model=settings.GEMINI_TEXT_MODEL,
-                        contents=prompt,
-                        config=genai.types.GenerateContentConfig(
-                            temperature=0.0,
-                            max_output_tokens=500,
-                        )
-                    )
-                else:
-                    raise json_mode_err
-
-            # Handle potential None response
-            raw = None
-            try:
-                raw = response.text
-            except (ValueError, AttributeError):
-                if hasattr(response, 'candidates') and response.candidates:
-                    for part in response.candidates[0].content.parts:
-                        if hasattr(part, 'text') and part.text:
-                            raw = part.text
-                            break
+                print(f"  ⚠️ Classification JSON mode failed, using text mode: {json_mode_err}")
+                raw = await call_ai_async(prompt, response_mime_type="text/plain")
 
             if not raw:
                 print(f"  ⚠️ Classification attempt {attempt + 1}: Empty response")
@@ -281,11 +250,11 @@ RETURN ONLY RAW JSON with this structure:
                     category = keyword_result["category"]
                     conf = keyword_result["confidence"]
 
-            print(f"  ✅ Classification (LLM): {category} at {conf}% (attempt {attempt + 1})")
+            print(f"  [OK] Classification (LLM): {category} at {conf}% (attempt {attempt + 1})")
             return {"category": category, "confidence": conf, "reason": data.get("reason", "")}
 
         except Exception as e:
-            print(f"  ❌ Classification attempt {attempt + 1} error: {str(e)}")
+            print(f"  [ERROR] Classification attempt {attempt + 1} error: {str(e)}")
 
     # Fallback
     if keyword_result:

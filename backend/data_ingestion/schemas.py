@@ -25,6 +25,7 @@ class ParsedContent(BaseModel):
     line_items: Optional[List[Dict[str, Any]]] = None
     confidence_score: Optional[int] = None  # 1-100 percentage
     language: str = "und"
+    preview_image_base64: Optional[str] = None  # NEW: For instant frontend preview
 
 
 class DocumentDetailResponse(BaseModel):
@@ -35,6 +36,7 @@ class DocumentDetailResponse(BaseModel):
     file_size_bytes: Optional[int] = None
     raw_content: Optional[Dict[str, Any]] = None
     status: str
+    source: str = "upload"
     category: str = "others"
     classification_confidence: Optional[int] = None  # 1-100 percentage
     classification_reason: Optional[str] = None

@@ -124,6 +124,24 @@ export default function App() {
     }
   };
 
+  const handleProcessExisting = async (document: DocumentRecord) => {
+    setToast(`Starting extraction for ${document.original_filename}...`);
+    
+    // Optimistic status update
+    setDocuments(prev => prev.map(doc => 
+      doc.id === document.id ? { ...doc, status: "parsing" } : doc
+    ));
+
+    try {
+      const result = await api.processDocument(document.id);
+      await refreshDocuments(result.document_id);
+      setToast(`Processed as ${formatCategory(result.category)}`);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Processing failed");
+      await refreshDocuments(); // Revert status
+    }
+  };
+
   const handleRemovePending = (id: string) => {
     setPendingUploads((current) => current.filter((item) => item.id !== id));
   };
@@ -223,6 +241,7 @@ export default function App() {
                     highlighted={activeDocument?.id === document.id}
                     onView={openDocument}
                     onDelete={handleDeleteDocument}
+                    onProcess={handleProcessExisting}
                   />
                 ))
               )}

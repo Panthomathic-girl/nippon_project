@@ -78,8 +78,15 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
       <div className="flex h-full flex-col bg-[#121B2A]">
         {/* ── Top bar ────────────────────────────────────────────── */}
         <div className="flex items-center justify-between border-b border-[#25344C] px-6 py-4">
-          <div>
-            <div className="text-2xl font-semibold text-ink">{document.original_filename}</div>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-3">
+              <div className="text-2xl font-semibold text-ink">{document.original_filename}</div>
+              {document.source === "email" && (
+                <span className="rounded-full bg-[#2A3B58] px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-[#7FA3FF]">
+                  📥 Received via Email
+                </span>
+              )}
+            </div>
             <div className="text-sm text-mist">
               {totalFields.toLocaleString()} fields extracted
             </div>

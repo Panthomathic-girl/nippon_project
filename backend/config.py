@@ -10,7 +10,8 @@ class Settings:
     API_V1_STR = "/api/v1"
 
     # File Storage
-    UPLOAD_DIR = "uploads"
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+    UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
     MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
     ALLOWED_EXTENSIONS = ["pdf", "xlsx", "xls", "docx", "xml", "csv", "jpg", "jpeg", "png", "tiff"]
 
@@ -20,7 +21,7 @@ class Settings:
 
     # AI API Keys (from .env only)
     GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-    GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
     # Email Ingestion Settings
     EMAIL_HOST = os.getenv("EMAIL_HOST", "imap.gmail.com")
@@ -29,9 +30,8 @@ class Settings:
     EMAIL_POLL_INTERVAL = int(os.getenv("EMAIL_POLL_INTERVAL", "20"))
 
     # Model Names (Centralized — not in .env)
-    GEMINI_VISION_MODEL = "gemini-2.5-pro"
-    GEMINI_TEXT_MODEL = "gemini-2.5-flash"
-    GEMINI_TRANSLATION_MODEL = "gemini-2.5-pro"
+    OPENAI_VISION_MODEL = "gpt-4o"
+    OPENAI_TEXT_MODEL = "gpt-4o-mini"
 
 
 settings = Settings()

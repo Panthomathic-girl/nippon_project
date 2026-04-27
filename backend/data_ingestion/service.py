@@ -25,14 +25,47 @@ from uuid import UUID
 
 
 
-async def ingest_document(db: Session, file: UploadFile, target_language: str = "English") -> DocumentUploadResponse:
+async def ingest_document(db: Session, file: UploadFile, target_language: str = "English", source: str = "upload") -> DocumentUploadResponse:
     """
     API Entry Point: 1. Validate → 2. Save → 3. Run Pipeline
     """
     ext = validate_file(file)
     file_path = await save_upload(file)
     
-    return await _process_document_pipeline(db, file_path, file.filename, ext, target_language)
+    return await _process_document_pipeline(db, file_path, file.filename, ext, target_language, source=source)
+
+
+async def ingest_pending_document(
+    db: Session, 
+    file_path: str, 
+    original_filename: str, 
+    ext: str, 
+    source: str = "email"
+) -> Document:
+    """
+    Park a document in the database without processing.
+    """
+    mime_type = get_mime_type(file_path)
+    file_size = os.path.getsize(file_path)
+    doc_id = uuid.uuid4()
+
+    document = Document(
+        id=doc_id,
+        original_filename=original_filename,
+        file_type=ext,
+        mime_type=mime_type,
+        file_size_bytes=file_size,
+        upload_path=file_path,
+        status="pending",
+        source=source,
+        category="others",
+    )
+    db.add(document)
+    db.commit()
+    db.refresh(document)
+    
+    print(f"  📥 Parked: {original_filename} — source: {source}")
+    return document
 
 
 async def _process_document_pipeline(
@@ -40,7 +73,9 @@ async def _process_document_pipeline(
     file_path: str, 
     original_filename: str, 
     ext: str, 
-    target_language: str = "English"
+    target_language: str = "English",
+    source: str = "upload",
+    existing_doc: Document = None
 ) -> DocumentUploadResponse:
     """
     Core Pipeline: 3. Parse/OCR → 4. Translate → 5. Classify → 6. Field Schema → 7. Store
@@ -166,6 +201,25 @@ async def _process_document_pipeline(
         db.add(document)
         db.commit()
         raise e
+
+
+async def process_pending_document(db: Session, doc_id: UUID, target_language: str = "English") -> DocumentUploadResponse:
+    """
+    Trigger the full pipeline for a document already parked in the DB.
+    """
+    document = db.query(Document).filter(Document.id == doc_id).first()
+    if not document:
+        raise ValueError(f"Document {doc_id} not found")
+    
+    return await _process_document_pipeline(
+        db=db,
+        file_path=document.upload_path,
+        original_filename=document.original_filename,
+        ext=document.file_type,
+        target_language=target_language,
+        source=document.source,
+        existing_doc=document
+    )
 
 
 async def get_document(db: Session, doc_id: UUID):

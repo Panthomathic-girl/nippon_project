@@ -1,8 +1,8 @@
 import json
 import re
 from typing import Any
-from google import genai
 from groq import Groq
+from utils.ai_client import call_ai_async
 from config import settings
 from utils.json_extractor import extract_json_from_response
 from utils.glossary import build_glossary_prompt_section, apply_glossary_to_text
@@ -90,6 +90,7 @@ STANDARD_FIELD_DEFS = {
 }
 
 FIELD_ALIASES = {
+    "document_number": ["document_number", "document no", "document number", "doc_no", "doc_number", "request_no", "request no"],
     "po_number": ["po_number", "po no", "po number", "purchase_order_number", "purchase order number", "order_no", "order_number"],
     "invoice_number": ["invoice_number", "invoice no", "invoice number", "bill number", "invoice_no"],
     "supplier": ["supplier", "vendor", "seller", "supplier_name", "vendor_name", "from", "issued_by"],
@@ -116,10 +117,8 @@ FIELD_ALIASES = {
 }
 
 
-def _get_gemini_client():
-    if settings.GOOGLE_API_KEY:
-        return genai.Client(api_key=settings.GOOGLE_API_KEY)
-    return None
+def _get_ai_client():
+    return settings.OPENAI_API_KEY is not None
 
 
 def _is_empty(value: Any) -> bool:
@@ -278,7 +277,7 @@ def _normalize_line_items(raw_line_items: Any, tables: list[Any], confidence: in
     return deduped
 
 
-def _normalize_bbox(region: dict[str, Any]) -> dict[str, Any] | None:
+def _normalize_bbox(region: dict[str, Any], page_dimensions: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     try:
         page = int(region.get("page") or 1)
         x = float(region.get("x", 0))
@@ -291,15 +290,31 @@ def _normalize_bbox(region: dict[str, Any]) -> dict[str, Any] | None:
     if width <= 0 or height <= 0:
         return None
 
-    # Logic to handle [0-1], [0-100] (%), or [0-1000] (Gemini standard)
-    # If any value is > 1.1, we assume it's NOT in 0-1 range.
+    # Logic to handle Pixel-Absolute, 0-1000, or 0-1 range
     if any(v > 1.1 for v in [x, y, width, height]):
-        if any(v > 100 for v in [x, y, width, height]):
-            # Assume 0-1000 range
+        # Check if we have page dimensions for Pixel-Absolute normalization
+        if page_dimensions:
+            dim = next((d for d in page_dimensions if d.get("page") == page), page_dimensions[0])
+            pw, ph = float(dim.get("width") or 1000), float(dim.get("height") or 1000)
+            # Normalizing raw pixels to 0-1
+            x, y, width, height = x/pw, y/ph, width/pw, height/ph
+        elif any(v > 100 for v in [x, y, width, height]):
+            # Fallback for 0-1000 range
             x, y, width, height = x/1000.0, y/1000.0, width/1000.0, height/1000.0
         else:
-            # Assume 0-100 percentage range
+            # Fallback for 0-100 percentage range
             x, y, width, height = x/100.0, y/100.0, width/100.0, height/100.0
+
+    # Anti-Hallucination Guard: Single field highlights should never cover half the page.
+    # If a box is suspiciously large, we reject it so Strategy 4 can find precise words.
+    if width > 0.5 or height > 0.2:
+        # We only allow large boxes if it's explicitly a "notes" or "bank_details" field
+        field_key = _slugify_key(region.get("field_key", ""))
+        if field_key not in ("notes", "bank_details", "payment_terms", "ship_to"):
+            return None
+        # Even for ship_to/notes, we cap it at 70% width to prevent total page overlap
+        if width > 0.7:
+            return None
 
     def clamp(value: float) -> float:
         return max(0.0, min(1.0, round(value, 6)))
@@ -383,8 +398,9 @@ def _index_word_boxes(metadata: dict[str, Any]) -> dict[int, list[dict[str, Any]
     index: dict[int, list[dict[str, Any]]] = {}
     
     # 1. Harvest from digital word_boxes (PDF only)
+    page_dims = metadata.get("page_dimensions")
     for box in metadata.get("word_boxes") or []:
-        normalized = _normalize_bbox(box)
+        normalized = _normalize_bbox(box, page_dimensions=page_dims)
         if normalized:
             index.setdefault(normalized["page"], []).append(normalized)
             
@@ -393,7 +409,7 @@ def _index_word_boxes(metadata: dict[str, Any]) -> dict[int, list[dict[str, Any]
     source_regions = metadata.get("source_regions") or {}
     fragments = source_regions.get("fragments") or []
     for frag in fragments:
-        normalized = _normalize_bbox(frag)
+        normalized = _normalize_bbox(frag, page_dimensions=page_dims)
         if normalized:
             # CRITICAL: Must preserve text to allow force-mapping search
             normalized["text"] = _clean_match_text(frag.get("text", ""))
@@ -486,13 +502,15 @@ def _expand_to_cluster(boxes: list[dict[str, Any]], page_boxes: list[dict[str, A
     first = boxes[0]
     fx, fy = first.get("x", 0), first.get("y", 0)
     
-    # Simple heuristic: Look for boxes on the same horizontal cluster (y-proximity)
-    # and immediately to the left (x-proximity)
+    # Pro-Logic: Look for boxes on the same horizontal baseline (y-proximity)
+    # and immediately to the left (x-proximity). We limit horizontal search to 15% 
+    # to prevent cross-column contamination.
     extra_boxes = []
     for box in page_boxes:
         bx, by = box.get("x", 0), box.get("y", 0)
-        # Same row (within 1% height) and within 30% width of the match
-        if abs(by - fy) < 0.01 and 0 < (fx - bx) < 0.3:
+        bh = box.get("height", 0.02)
+        # Same row (within 50% of box height) and within 15% width of the match
+        if abs(by - fy) < (bh * 0.5) and 0 < (fx - bx) < 0.15:
             content = _normalize_for_search(box.get("text", ""))
             if content and (content in label_norm or label_norm in content):
                 extra_boxes.append(box)
@@ -542,56 +560,26 @@ def _attach_source_regions(
 
     for field in normalized_fields + dynamic_fields:
         matched_boxes = []
-        preferred_center = None
+        candidate_value = str(field.get("value_original") or field.get("value", ""))
 
-        # ── Strategy 1: Direct AI region key match ──
-        for region in field_regions:
-            if _region_matches_field(region, field):
-                box = _normalize_bbox(region)
-                if box:
-                    preferred_center = (box["x"] + box["width"]/2, box["y"] + box["height"]/2)
-                    matched_boxes.append(box)
-                    break
+        # ── Step 1: Master Map High-Precision Search (PRIMARY) ──
+        # Find the ACTUAL text on the document. This is pixel-perfect.
+        if has_word_boxes and len(candidate_value) >= 1:
+            ocr_boxes = _find_boxes_for_text(candidate_value, word_box_index)
+            if ocr_boxes:
+                normalized_page = ocr_boxes[0].get("page", 1)
+                expanded = _expand_to_cluster(ocr_boxes, word_box_index.get(normalized_page, []), field)
+                matched_boxes.extend(expanded)
 
-        # ── Strategy 2: Broad key match (catches key variations) ──
+        # ── Step 2: AI-Provided Regions (FALLBACK) ──
+        # Only if the Master Map search failed to find the exact text.
         if not matched_boxes:
-            field_key = field.get("key", "")
-            source_key = field.get("source_key", "")
             for region in field_regions:
-                region_key = region.get("field_key", "") or region.get("label", "")
-                if _broad_key_match(region_key, field_key) or _broad_key_match(region_key, source_key):
-                    box = _normalize_bbox(region)
+                if _region_matches_field(region, field):
+                    box = _normalize_bbox(region, page_dimensions=metadata.get("page_dimensions"))
                     if box:
-                        preferred_center = (box["x"] + box["width"]/2, box["y"] + box["height"]/2)
                         matched_boxes.append(box)
                         break
-
-        # ── Strategy 3: Value-text match against region text ──
-        if not matched_boxes:
-            field_value = _clean_match_text(field.get("value_original") or field.get("value", ""))
-            if field_value and len(field_value) >= 2:
-                for region in field_regions:
-                    region_text = _clean_match_text(region.get("text", ""))
-                    if region_text and field_value and (field_value in region_text or region_text in field_value):
-                        box = _normalize_bbox(region)
-                        if box:
-                            matched_boxes.append(box)
-                            break
-
-        # ── Strategy 4: Master Map word-box search (works for digital PDFs with word_boxes) ──
-        if has_word_boxes:
-            for candidate in (
-                field.get("value_original"),
-                field.get("value"),
-            ):
-                if not candidate or len(str(candidate)) < 2:
-                    continue
-                ocr_boxes = _find_boxes_for_text(str(candidate), word_box_index, preferred_center=preferred_center)
-                if ocr_boxes:
-                    normalized_page = ocr_boxes[0].get("page", 1)
-                    expanded = _expand_to_cluster(ocr_boxes, word_box_index.get(normalized_page, []), field)
-                    matched_boxes.extend(expanded)
-                break
 
         field["bounding_boxes"] = _dedupe_boxes(matched_boxes)
 
@@ -604,7 +592,7 @@ def _attach_source_regions(
                 region_row_number = region.get("row_number")
                 region_field_key = _slugify_key(region.get("field_key", ""))
                 if region_row_number == row_number and region_field_key == _slugify_key(field_key):
-                    normalized = _normalize_bbox(region)
+                    normalized = _normalize_bbox(region, page_dimensions=metadata.get("page_dimensions"))
                     if normalized:
                         matched_boxes.append(normalized)
             if not matched_boxes:
@@ -669,7 +657,7 @@ def _extract_regex_fields(text: str, category: str) -> dict[str, Any]:
 
 
 async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_type: str, target_language: str = "English") -> dict[str, Any]:
-    client = _get_gemini_client()
+    client = _get_ai_client()
     if not client:
         return {}
 
@@ -755,42 +743,11 @@ Document content:
 {json.dumps(prompt_payload, ensure_ascii=False)}"""
 
     try:
-        config_params = {
-            "temperature": 0.1,
-            "max_output_tokens": 16384,
-            "response_mime_type": "application/json",
-        }
-
         try:
-            response = await client.aio.models.generate_content(
-                model=settings.GEMINI_TEXT_MODEL,
-                contents=prompt,
-                config=genai.types.GenerateContentConfig(**config_params)
-            )
+            raw = await call_ai_async(prompt, response_mime_type="application/json")
         except Exception as json_mode_err:
-            if "response_mime_type" in str(json_mode_err).lower() or "json" in str(json_mode_err).lower():
-                print(f"  ⚠️ Field schema JSON mode not supported, using text mode")
-                response = await client.aio.models.generate_content(
-                    model=settings.GEMINI_TEXT_MODEL,
-                    contents=prompt,
-                    config=genai.types.GenerateContentConfig(
-                        temperature=0.1,
-                        max_output_tokens=16384,
-                    )
-                )
-            else:
-                raise json_mode_err
-
-        # Handle potential None response
-        raw = None
-        try:
-            raw = response.text
-        except (ValueError, AttributeError):
-            if hasattr(response, 'candidates') and response.candidates:
-                for part in response.candidates[0].content.parts:
-                    if hasattr(part, 'text') and part.text:
-                        raw = part.text
-                        break
+            print(f"  ⚠️ Field schema JSON mode failed, using text mode: {json_mode_err}")
+            raw = await call_ai_async(prompt, response_mime_type="text/plain")
 
         if not raw:
             print(f"  ⚠️ Field schema: Empty response from model")
@@ -803,7 +760,7 @@ Document content:
             print(f"     Raw response preview: {preview}")
         return result or {}
     except Exception as e:
-        print(f"  ❌ Field schema extraction error: {str(e)}")
+        print(f"  [ERROR] Field schema extraction error: {str(e)}")
         return {}
 
 
@@ -933,15 +890,9 @@ def _line_item_signature(fields: dict[str, Any]) -> str:
 
 
 def _dedupe_line_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    deduped: list[dict[str, Any]] = []
-    seen_signatures: set[str] = set()
-    for row in rows:
-        signature = _line_item_signature(row.get("fields", {}))
-        if not signature or signature in seen_signatures:
-            continue
-        seen_signatures.add(signature)
-        deduped.append(row)
-    return deduped
+    # Pro-Logic: We no longer deduplicate line items. 
+    # If a document has duplicate rows, they are intentional and must be preserved.
+    return rows
 
 
 # ──────────────────────────────────────────────────────────────────

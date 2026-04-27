@@ -123,6 +123,7 @@ export type RawContent = {
   language?: string;
   color_regions?: ColorRegions;
   summary?: string;
+  preview_image_base64?: string;
 };
 
 export type DocumentRecord = {
@@ -133,6 +134,7 @@ export type DocumentRecord = {
   file_size_bytes?: number;
   raw_content?: RawContent;
   status: string;
+  source: string;
   category: string;
   classification_confidence?: number;
   classification_reason?: string;

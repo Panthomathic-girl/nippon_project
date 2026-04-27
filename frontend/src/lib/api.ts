@@ -39,6 +39,17 @@ export const api = {
     if (!response.ok) throw new Error("Failed to delete document");
   },
 
+  async processDocument(id: string, targetLanguage: string = "English"): Promise<UploadResponse> {
+    const response = await fetch(`${API_BASE_URL}/documents/${id}/process?target_language=${targetLanguage}`, {
+      method: "POST",
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.detail || "Processing failed");
+    }
+    return response.json();
+  },
+
   getDocumentPreviewUrl(id: string): string {
     return `${API_BASE_URL}/documents/${id}/preview`;
   },

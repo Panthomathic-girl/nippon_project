@@ -13,9 +13,10 @@ Key improvements:
 """
 
 import io
+import base64
 from PIL import Image
-from google import genai
 from groq import Groq
+from utils.ai_client import call_ai_async
 from config import settings
 from data_ingestion.schemas import ParsedContent
 from data_ingestion.parsers.base import BaseParser
@@ -31,19 +32,15 @@ from utils.image_preprocessor import (
 
 class ImageParser(BaseParser):
     def __init__(self):
-        if settings.GOOGLE_API_KEY:
-            self.client = genai.Client(api_key=settings.GOOGLE_API_KEY)
-        else:
-            self.client = None
-
+        self.openai_api_key = settings.OPENAI_API_KEY
         if settings.GROQ_API_KEY:
             self.groq_client = Groq(api_key=settings.GROQ_API_KEY)
         else:
             self.groq_client = None
 
     async def parse(self, file_path: str) -> ParsedContent:
-        if not self.client:
-            return ParsedContent(text="GOOGLE_API_KEY or GEMINI_VISION_MODEL is missing.", language="und", confidence_score=0)
+        if not self.openai_api_key:
+            return ParsedContent(text="OPENAI_API_KEY is missing.", language="und", confidence_score=0)
 
         try:
             with open(file_path, "rb") as f:
@@ -74,7 +71,7 @@ class ImageParser(BaseParser):
             ]
 
             # ── PASS 1: OCR + Structure in ORIGINAL language ──
-            data = await self._ocr_with_retry(processed_bytes, mime)
+            data = await self._ocr_with_retry(processed_bytes, mime, img_width=img_width, img_height=img_height)
 
             if not data:
                 return ParsedContent(
@@ -96,9 +93,9 @@ class ImageParser(BaseParser):
             detected_language = data.get("detected_language", "und")
 
             # ── PASS 2: Extract word-level bounding boxes for color mapping ──
-            print("  🎯 Pass 2: Extracting word-level bounding boxes...")
+            print("  Pass 2: Extracting word-level bounding boxes...")
             word_boxes = await self._extract_word_boxes(processed_bytes, img_width, img_height)
-            print(f"  📍 Extracted {len(word_boxes)} word-level boxes")
+            print(f"  Extracted {len(word_boxes)} word-level boxes")
 
             return ParsedContent(
                 text=text_original,
@@ -107,7 +104,7 @@ class ImageParser(BaseParser):
                 source_regions=source_regions,
                 metadata={
                     "source": "ImageParser",
-                    "extraction_method": f"{settings.GEMINI_VISION_MODEL}_ocr",
+                    "extraction_method": f"{settings.OPENAI_VISION_MODEL}_ocr",
                     "document_type": data.get("document_type", "unknown"),
                     "supplier": header_fields.get("supplier", ""),
                     "date": header_fields.get("document_date", header_fields.get("date_1_value", "")),
@@ -129,6 +126,7 @@ class ImageParser(BaseParser):
                 },
                 confidence_score=conf,
                 language=detected_language,
+                preview_image_base64=base64.b64encode(raw_bytes).decode("utf-8")
             )
 
         except Exception as e:
@@ -151,46 +149,24 @@ class ImageParser(BaseParser):
         try:
             img = Image.open(io.BytesIO(image_bytes))
 
-            prompt = """You are a text-detection engine. Your ONLY job is to find every word/text-segment in this image and return its bounding box.
+            prompt = f"""PIXEL-ABSOLUTE COORDINATE MAPPING
+This image is EXACTLY {img_width} pixels wide and {img_height} pixels high.
+Find every word in this image and return its bounding box in RAW PIXELS.
 
-For EVERY visible text element in this image (every word, number, symbol, label), return:
-- "text": the exact characters
-- "x": left edge x-coordinate (0-1000 scale, where 0=left edge, 1000=right edge)  
-- "y": top edge y-coordinate (0-1000 scale, where 0=top edge, 1000=bottom edge)
-- "w": width (0-1000 scale)
-- "h": height (0-1000 scale)
+- X: Distance from left edge in pixels (0 to {img_width})
+- Y: Distance from top edge in pixels (0 to {img_height})
+- W: Width of the text in pixels
+- H: Height of the text in pixels
 
-RULES:
-1. Split text into logical segments (individual words or short phrases that appear together)
-2. Be EXHAUSTIVE — include every visible text, number, label, header, footer
-3. Coordinates must be PRECISE — the box should tightly wrap just the text
-4. Process left-to-right, top-to-bottom
-5. Include table cell contents as individual entries
-6. Do NOT skip small text like phone numbers, dates, or codes
+IMPORTANT: You MUST be pixel-perfect. The "PURCHASE ORDER" title starts at approx X: 200, Y: 150 (depending on your vision). 
 
-Return JSON: {"words": [{"text": "Invoice", "x": 400, "y": 20, "w": 200, "h": 40}, ...]}"""
+Return ONLY JSON:
+{{"words": [{{"text": "PURCHASE", "x": 245, "y": 182, "w": 450, "h": 120}}, ...]}}
+"""
 
-            config_params = {
-                "temperature": 0.0,
-                "max_output_tokens": 16384,
-                "response_mime_type": "application/json",
-            }
+            raw = await call_ai_async(prompt, image_bytes=image_bytes, response_mime_type="application/json")
 
-            response = await self.client.aio.models.generate_content(
-                model=settings.GEMINI_VISION_MODEL,
-                contents=[prompt, img],
-                config=genai.types.GenerateContentConfig(**config_params)
-            )
-
-            raw = None
-            try:
-                raw = response.text
-            except (ValueError, AttributeError):
-                if hasattr(response, 'candidates') and response.candidates:
-                    for part in response.candidates[0].content.parts:
-                        if hasattr(part, 'text') and part.text:
-                            raw = part.text
-                            break
+            # Handle potential None response already handled in call_gemini_async
 
             if not raw:
                 print("  ⚠️ Word-box extraction returned empty response")
@@ -213,10 +189,10 @@ Return JSON: {"words": [{"text": "Invoice", "x": 400, "y": 20, "w": 200, "h": 40
                 if not text:
                     continue
                 try:
-                    x = float(w.get("x", 0)) / 1000.0
-                    y = float(w.get("y", 0)) / 1000.0
-                    width = float(w.get("w", w.get("width", 0))) / 1000.0
-                    height = float(w.get("h", w.get("height", 0))) / 1000.0
+                    x = float(w.get("x", 0)) / float(img_width)
+                    y = float(w.get("y", 0)) / float(img_height)
+                    width = float(w.get("w", w.get("width", 0))) / float(img_width)
+                    height = float(w.get("h", w.get("height", 0))) / float(img_height)
 
                     # Validate: must be inside the page and have positive dimensions
                     if width <= 0.001 or height <= 0.001:
@@ -248,42 +224,19 @@ Return JSON: {"words": [{"text": "Invoice", "x": 400, "y": 20, "w": 200, "h": 40
     # ──────────────────────────────────────────────────────────────────
 
     async def _ocr_with_retry(
-        self, image_bytes: bytes, mime: str, is_handwritten: bool = False, max_retries: int = 3
+        self, image_bytes: bytes, mime: str, img_width: int, img_height: int, is_handwritten: bool = False, max_retries: int = 3
     ) -> dict:
         """OCR with retry on parse failure. Tries JSON mode first, then plain text mode."""
         for attempt in range(max_retries + 1):
-            prompt = self._build_ocr_prompt(is_handwritten, attempt > 0)
+            prompt = self._build_ocr_prompt(is_handwritten, attempt > 0, img_width=img_width, img_height=img_height)
             use_json_mode = attempt < 2  # First 2 attempts use JSON mode, then fall back
 
             try:
-                img = Image.open(io.BytesIO(image_bytes))
-
-                config_params = {
-                    "temperature": 0.0,
-                    "max_output_tokens": 16384,
-                }
-
-                # Use JSON response mode for reliable parsing
-                if use_json_mode:
-                    config_params["response_mime_type"] = "application/json"
-
-                response = await self.client.aio.models.generate_content(
-                    model=settings.GEMINI_VISION_MODEL,
-                    contents=[prompt, img],
-                    config=genai.types.GenerateContentConfig(**config_params)
-                )
-
-                # Handle potential None response
-                raw = None
                 try:
-                    raw = response.text
-                except (ValueError, AttributeError):
-                    # Some models return no text (e.g., safety filters)
-                    if hasattr(response, 'candidates') and response.candidates:
-                        for part in response.candidates[0].content.parts:
-                            if hasattr(part, 'text') and part.text:
-                                raw = part.text
-                                break
+                    raw = await call_ai_async(prompt, image_bytes=image_bytes, response_mime_type="application/json")
+                except Exception as json_mode_err:
+                    print(f"  ⚠️ Image OCR JSON mode failed, using text mode: {json_mode_err}")
+                    raw = await call_ai_async(prompt, image_bytes=image_bytes, response_mime_type="text/plain")
 
                 if not raw:
                     print(f"  ⚠️ Image attempt {attempt + 1}: Empty response from model")
@@ -303,75 +256,43 @@ Return JSON: {"words": [{"text": "Invoice", "x": 400, "y": 20, "w": 200, "h": 40
                     conf = int(conf * 100)
                 data["confidence_score"] = max(1, min(100, int(conf)))
 
-                print(f"  ✅ Image OCR: confidence {data['confidence_score']}% (attempt {attempt + 1})")
+                print(f"  [OK] Image OCR: confidence {data['confidence_score']}% (attempt {attempt + 1})")
                 return data
 
             except Exception as e:
                 error_msg = str(e)
-                print(f"  ❌ Attempt {attempt + 1} error: {error_msg}")
+                print(f"  [ERROR] Attempt {attempt + 1} error: {error_msg}")
 
-                # If JSON mode is not supported for this model, retry without it
-                if "response_mime_type" in error_msg.lower() or "json" in error_msg.lower():
-                    print(f"     JSON mode not supported, falling back to text mode...")
-                    use_json_mode = False
-                    # Retry this attempt without JSON mode
-                    try:
-                        img = Image.open(io.BytesIO(image_bytes))
-                        response = await self.client.aio.models.generate_content(
-                            model=settings.GEMINI_VISION_MODEL,
-                            contents=[prompt, img],
-                            config=genai.types.GenerateContentConfig(
-                                temperature=0.0,
-                                max_output_tokens=16384,
-                            )
-                        )
-                        raw = response.text if response.text else None
-                        if raw:
-                            data = extract_json_from_response(raw)
-                            if data:
-                                conf = data.get("confidence_score", 70)
-                                if isinstance(conf, float) and conf <= 1.0:
-                                    conf = int(conf * 100)
-                                data["confidence_score"] = max(1, min(100, int(conf)))
-                                print(f"  ✅ Image OCR (text mode): confidence {data['confidence_score']}% (attempt {attempt + 1})")
-                                return data
-                    except Exception as fallback_err:
-                        print(f"  ❌ Text mode fallback also failed: {str(fallback_err)}")
+                # Handled via call_gemini_async
+                pass
 
                 if attempt == max_retries:
                     return None
 
         return None
 
-    def _build_ocr_prompt(self, is_handwritten: bool, is_retry: bool) -> str:
+    def _build_ocr_prompt(self, is_handwritten: bool, is_retry: bool, img_width: int = 1000, img_height: int = 1000) -> str:
         """
-        Build a high-accuracy, LANGUAGE-AGNOSTIC OCR prompt.
-
-        Key design decisions:
-        - Does NOT assume any specific language — auto-detects from the document
-        - Does NOT include a domain-specific glossary (which confuses the model for non-Japanese docs)
-        - Focuses the model's full attention on precise character-by-character reading
-        - Asks for the detected_language so downstream logic can adapt
+        Build a high-accuracy, LANGUAGE-AGNOSTIC OCR prompt with pixel-absolute coordinates.
         """
         handwritten_note = ""
         if is_handwritten:
             handwritten_note = """
-This document contains HANDWRITTEN text. Pay extra attention to:
-- Characters written loosely or connected
-- Numbers: carefully distinguish 1/7, 6/0, 5/S, 8/B
-- Decimal points vs commas (European formats use comma as decimal separator)
-- Currency symbols: $, €, £, ¥
+This document contains HANDWRITTEN text. Pay extra attention to numbers and symbols.
 """
 
         retry_note = ""
         if is_retry:
             retry_note = """
-RETRY: Previous attempt failed. Ensure valid JSON output with all brackets matched.
-Double-check every number, every price, every quantity. Do NOT skip any table rows.
+RETRY: Previous attempt failed. Ensure valid JSON output.
 """
 
-        return f"""You are an ultra-precise OCR engine. Your job is to extract EVERY piece of text from this document image with 100% character-level accuracy.
+        return f"""You are an ultra-precise OCR engine. 
+THIS IMAGE IS EXACTLY {img_width} PIXELS WIDE AND {img_height} PIXELS HIGH.
+Your job is to extract EVERY piece of text from this document image with 100% character-level accuracy.
+You MUST provide all coordinates in RAW PIXELS (X: 0-{img_width}, Y: 0-{img_height}).
 {handwritten_note}{retry_note}
+
 
 STEP 1 — OBSERVE: Look at the entire document carefully. Identify:
 - The language of the document (English, Japanese, French, German, etc.)
@@ -426,35 +347,33 @@ STEP 3 — STRUCTURE: Organize the extracted data into this JSON format:
 }},
 "line_items": [
   {{
-    "item_number": "row/serial number if shown",
-    "description": "product name or service description in original language",
-    "product_code": "product/item code if present",
-    "quantity": "quantity as shown",
-    "unit": "unit of measurement if specified",
-    "unit_price": "price per unit as shown (include currency symbol if present)",
-    "amount": "line total as shown (include currency symbol if present)",
-    "remarks": "any per-line notes"
+    "item_number": "the sequence number (e.g. 1, 2, 3)",
+    "description": "the full product name and description",
+    "quantity": "the numeric quantity (e.g. 2, 3)",
+    "unit_price": "the price per unit (e.g. $ 200.00)",
+    "amount": "the line total (e.g. $ 400.00)"
   }}
 ],
+STRICT RULE: You MUST extract EVERY row. If there are 5 rows in the image, you must return 5 objects in "line_items".
+STRICT RULE: Do NOT mix up columns. The currency amount is "unit_price" or "amount", NEVER "description".
 "additional_fields": [
   {{"key": "field_name", "label": "original label as written", "value": "value as written"}}
 ],
 "source_regions": {{
   "fields": [
-    {{"field_key": "supplier", "text": "exact source text", "page": 1, "x": 100, "y": 120, "width": 180, "height": 30}}
+    {{"field_key": "field_key_from_header_fields", "text": "exact verbatim text", "page": 1, "x": 0-1000, "y": 0-1000, "width": 0-1000, "height": 0-1000}}
   ],
   "line_items": [
-    {{"row_number": 1, "field_key": "description", "text": "exact source text", "page": 1, "x": 90, "y": 320, "width": 240, "height": 40}}
-  ],
-  "fragments": [
-    {{"text": "individual text block detected", "x": 100, "y": 100, "width": 200, "height": 50}}
+    {{"row_number": 1, "field_key": "description", "text": "exact text", "page": 1, "x": 0-1000, "y": 0-1000, "width": 0-1000, "height": 0-1000}}
   ]
 }},
+STRICT RULE: Every field you put in "header_fields" MUST have a corresponding entry in "source_regions.fields".
+STRICT RULE: All coordinates (x, y, width, height) MUST be in RAW PIXELS relative to the image dimensions.
 "confidence_score": 95
 }}
 
 FINAL RULES:
-1. Coordinates MUST be integers in the range [0, 1000] (normalized to image dimensions).
+1. Coordinates MUST be integers in the range [0, width/height] (RAW PIXELS).
 2. Provide raw 'fragments' for EVERY significant text block to ensure 100% mapping coverage.
 3. Be EXHAUSTIVE: it is better to include a field with low confidence than to omit it entirely.
 4. Report TRUE confidence based on text clarity: 95-100 for crisp digital text, 70-85 for scans, 50-70 for poor quality."""

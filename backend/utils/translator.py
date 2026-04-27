@@ -55,8 +55,8 @@ def get_language_code(language_name: str) -> str:
     return LANGUAGE_CODE_MAP.get(language_name.lower().strip(), "en")
 
 import json
-from google import genai
 from groq import Groq
+from utils.ai_client import call_ai_async
 from config import settings
 from utils.json_extractor import extract_json_from_response
 from utils.glossary import (
@@ -66,10 +66,8 @@ from utils.glossary import (
 )
 
 
-def get_gemini_client():
-    if settings.GOOGLE_API_KEY:
-        return genai.Client(api_key=settings.GOOGLE_API_KEY)
-    return None
+def get_ai_client():
+    return settings.OPENAI_API_KEY is not None
 
 
 async def translate_to_english(parsed_content: dict, target_language: str = "English") -> dict:
@@ -86,10 +84,10 @@ async def translate_to_english(parsed_content: dict, target_language: str = "Eng
     target_code = get_language_code(target_lang)
     is_english_target = target_code == "en"
 
-    client = get_gemini_client()
+    client = get_ai_client()
     if not client:
         metadata = parsed_content.get("metadata", {}) or {}
-        metadata["translation_error"] = "GOOGLE_API_KEY missing"
+        metadata["translation_error"] = "OPENAI_API_KEY missing"
         parsed_content["metadata"] = metadata
         return parsed_content
 
@@ -183,7 +181,7 @@ async def translate_to_english(parsed_content: dict, target_language: str = "Eng
         parsed_content["metadata"] = metadata
         parsed_content["language"] = target_code
 
-        print(f"  ✅ Translation to {target_lang}: confidence {t_conf}% (attempt {attempt + 1})")
+        print(f"  [OK] Translation to {target_lang}: confidence {t_conf}% (attempt {attempt + 1})")
         return parsed_content
 
     # If all retries failed, return with original text
@@ -243,43 +241,11 @@ CONTENT TO TRANSLATE:
 {content}"""
 
     try:
-        config_params = {
-            "temperature": 0.02 if is_retry else 0.05,
-            "max_output_tokens": 16384,
-            "response_mime_type": "application/json",
-        }
-
         try:
-            response = await client.aio.models.generate_content(
-                model=settings.GEMINI_TRANSLATION_MODEL,
-                contents=prompt,
-                config=genai.types.GenerateContentConfig(**config_params)
-            )
+            raw = await call_ai_async(prompt, response_mime_type="application/json")
         except Exception as json_mode_err:
-            # Fallback: if response_mime_type isn't supported, try without it
-            if "response_mime_type" in str(json_mode_err).lower() or "json" in str(json_mode_err).lower():
-                print(f"  ⚠️ Translation JSON mode not supported, using text mode")
-                response = await client.aio.models.generate_content(
-                    model=settings.GEMINI_TRANSLATION_MODEL,
-                    contents=prompt,
-                    config=genai.types.GenerateContentConfig(
-                        temperature=0.02 if is_retry else 0.05,
-                        max_output_tokens=16384,
-                    )
-                )
-            else:
-                raise json_mode_err
-
-        # Handle potential None response
-        raw = None
-        try:
-            raw = response.text
-        except (ValueError, AttributeError):
-            if hasattr(response, 'candidates') and response.candidates:
-                for part in response.candidates[0].content.parts:
-                    if hasattr(part, 'text') and part.text:
-                        raw = part.text
-                        break
+            print(f"  ⚠️ Translation JSON mode failed, using text mode: {json_mode_err}")
+            raw = await call_ai_async(prompt, response_mime_type="text/plain")
 
         if not raw:
             print(f"  ⚠️ Translation: Empty response from model")
@@ -293,5 +259,5 @@ CONTENT TO TRANSLATE:
         return result
 
     except Exception as e:
-        print(f"  ❌ Translation error: {str(e)}")
+        print(f"  [ERROR] Translation error: {str(e)}")
         return None

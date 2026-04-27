@@ -65,17 +65,37 @@ export function DocumentViewer({
     return null;
   }, [activeFieldKey, activeColumnKey, headerRegions, tableColumns]);
 
+  const previewImage = document.raw_content?.preview_image_base64;
+  const isPdf = document.file_type.toLowerCase() === "pdf";
+
   return (
-    <div className="overflow-auto rounded-[24px] bg-white p-4">
-      <div className="relative mx-auto w-fit">
-        {/* Document preview image */}
-        <img
-          src={previewUrl}
-          alt={document.original_filename}
-          className="max-w-full rounded-2xl transition-opacity duration-300"
-          style={{ opacity: isLoaded ? 1 : 0 }}
-          onLoad={() => setIsLoaded(true)}
-        />
+    <div className={`overflow-auto rounded-[24px] bg-white p-4 ${isPdf && !previewImage ? "h-[85vh] w-full" : ""}`}>
+      <div className={`relative mx-auto ${isPdf && !previewImage ? "h-full w-full" : "w-fit"}`}>
+        {/* Document preview image (prefer extracted vision preview) */}
+        {previewImage ? (
+          <img
+            src={`data:image/jpeg;base64,${previewImage}`}
+            alt={document.original_filename}
+            className="block h-auto w-full max-w-full rounded-2xl transition-opacity duration-300"
+            style={{ opacity: isLoaded ? 1 : 0 }}
+            onLoad={() => setIsLoaded(true)}
+          />
+        ) : isPdf ? (
+          <iframe
+            src={`${previewUrl}#toolbar=0&navpanes=0&scrollbar=0`}
+            className="h-full w-full rounded-2xl border-none shadow-sm"
+            onLoad={() => setIsLoaded(true)}
+            title="PDF Preview"
+          />
+        ) : (
+          <img
+            src={previewUrl}
+            alt={document.original_filename}
+            className="max-w-full rounded-2xl transition-opacity duration-300"
+            style={{ opacity: isLoaded ? 1 : 0 }}
+            onLoad={() => setIsLoaded(true)}
+          />
+        )}
 
         {/* High-Precision Overlay Layer - Only show when image is sized */}
         <div className="pointer-events-none absolute inset-0">

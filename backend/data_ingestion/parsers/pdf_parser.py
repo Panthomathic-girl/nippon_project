@@ -9,10 +9,13 @@ Key improvements over previous version:
 5. Domain glossary integration
 """
 
-import fitz  # PyMuPDF
-import pdfplumber
-from google import genai
+import pypdf
+import io
+import requests
+import json
+from PIL import Image
 from groq import Groq
+from utils.ai_client import call_ai_async
 from config import settings
 from data_ingestion.schemas import ParsedContent
 from data_ingestion.parsers.base import BaseParser
@@ -29,11 +32,9 @@ from utils.glossary import build_glossary_prompt_section, apply_glossary_to_dict
 
 class PDFParser(BaseParser):
     def __init__(self):
-        if settings.GOOGLE_API_KEY:
-            self.client = genai.Client(api_key=settings.GOOGLE_API_KEY)
-        else:
-            self.client = None
-
+        self.openai_api_key = settings.OPENAI_API_KEY
+        self.ai_model = settings.OPENAI_VISION_MODEL or "gpt-4o"
+        
         if settings.GROQ_API_KEY:
             self.groq_client = Groq(api_key=settings.GROQ_API_KEY)
         else:
@@ -47,44 +48,30 @@ class PDFParser(BaseParser):
 
         # --- Digital text extraction ---
         try:
-            doc = fitz.open(file_path)
-            for page_index, page in enumerate(doc, start=1):
-                text += page.get_text()
+            reader = pypdf.PdfReader(file_path)
+            for page_index, page in enumerate(reader.pages, start=1):
+                page_text = page.extract_text() or ""
+                text += page_text
+                
+                # Get dimensions
+                box = page.mediabox
+                width = float(box.width)
+                height = float(box.height)
+                
                 page_dimensions.append(
                     {
                         "page": page_index,
-                        "width": round(page.rect.width, 2),
-                        "height": round(page.rect.height, 2),
+                        "width": round(width, 2),
+                        "height": round(height, 2),
                         "unit": "points",
                     }
                 )
-                for word in page.get_text("words"):
-                    x0, y0, x1, y1, token, *_ = word
-                    if not token or not str(token).strip():
-                        continue
-                    word_boxes.append(
-                        {
-                            "page": page_index,
-                            "text": str(token),
-                            "x": round(x0 / page.rect.width, 6) if page.rect.width else 0,
-                            "y": round(y0 / page.rect.height, 6) if page.rect.height else 0,
-                            "width": round((x1 - x0) / page.rect.width, 6) if page.rect.width else 0,
-                            "height": round((y1 - y0) / page.rect.height, 6) if page.rect.height else 0,
-                            "normalized": True,
-                        }
-                    )
-            doc.close()
-        except Exception:
+        except Exception as e:
+            print(f"Digital extraction failed (pypdf): {e}")
             text = ""
 
-        try:
-            with pdfplumber.open(file_path) as pdf:
-                for page in pdf.pages:
-                    table = page.extract_table()
-                    if table:
-                        tables.append({"page": page.page_number, "data": table})
-        except Exception:
-            pass
+        # Tables extraction is disabled due to pdfplumber being blocked
+        tables = []
 
         # --- Decide: digital vs scanned ---
         clean_text = text.strip()
@@ -98,7 +85,7 @@ class PDFParser(BaseParser):
                 is_scanned = True
 
         if is_scanned:
-            print("📄 Scanned PDF detected — using Vision AI for OCR...")
+            print("Scanned PDF detected - using Vision AI for OCR...")
             return await self._vision_ocr_pipeline(file_path)
 
         return ParsedContent(
@@ -125,42 +112,47 @@ class PDFParser(BaseParser):
         
         Translation happens LATER in the service pipeline via translator.py
         """
-        if not self.client:
+        if not self.openai_api_key:
             return ParsedContent(
-                text="Scanned PDF but GOOGLE_API_KEY or GEMINI_VISION_MODEL missing.",
+                text="Scanned PDF but OPENAI_API_KEY missing.",
                 language="und",
                 confidence_score=0,
             )
 
         try:
-            doc = fitz.open(file_path)
             all_results = []
             page_dimensions = []
 
-            # Process ALL pages (removed the 5-page limit)
-            for page_num in range(len(doc)):
-                page = doc[page_num]
-                pix = page.get_pixmap(dpi=300)
-                raw_image_bytes = pix.tobytes("png")
+            reader = pypdf.PdfReader(file_path)
+            for page_num, page in enumerate(reader.pages):
+                # Attempt to extract image for Vision OCR
+                # For scanned PDFs, each page usually contains one large image
+                images = page.images
+                if not images:
+                    print(f"  ⚠️ Page {page_num + 1}: No images found for OCR.")
+                    continue
+                
+                # Use the largest image on the page
+                largest_img = max(images, key=lambda i: len(i.data))
+                raw_image_bytes = largest_img.data
+                
+                # Mock dimensions for normalized coordinates
                 page_dimensions.append(
                     {
                         "page": page_num + 1,
-                        "width": pix.width,
-                        "height": pix.height,
+                        "width": 1000,
+                        "height": 1000,
                         "unit": "pixels",
                     }
                 )
 
-                # Smart pre-processing: clean pages pass through untouched
                 processed_bytes = preprocess_image_bytes(raw_image_bytes)
-                print(f"  📄 Page {page_num + 1}: Pre-processing applied.")
+                print(f"  Page {page_num + 1}: OCR image extracted via pypdf.")
 
-                # Step 2: OCR + Structure (in ORIGINAL language — no translation!)
+                # Step 2: OCR + Structure
                 page_data = await self._ocr_and_structure(processed_bytes, page_num)
                 if page_data:
                     all_results.append(page_data)
-
-            doc.close()
 
             if not all_results:
                 return ParsedContent(
@@ -170,7 +162,22 @@ class PDFParser(BaseParser):
                 )
 
             # Merge results from all pages
-            return self._merge_page_results(all_results, page_dimensions)
+            parsed_content = self._merge_page_results(all_results, page_dimensions)
+            
+            # NEW: Attach first page preview image
+            try:
+                import base64
+                # Re-extract first page image for preview if not already available
+                reader = pypdf.PdfReader(file_path)
+                if reader.pages:
+                    images = reader.pages[0].images
+                    if images:
+                        largest = max(images, key=lambda i: len(i.data))
+                        parsed_content.preview_image_base64 = base64.b64encode(largest.data).decode("utf-8")
+            except:
+                pass
+
+            return parsed_content
 
         except Exception as e:
             return ParsedContent(
@@ -181,105 +188,32 @@ class PDFParser(BaseParser):
             )
 
     async def _ocr_and_structure(
-        self, image_bytes: bytes, page_num: int, is_handwritten: bool = False, max_retries: int = 2
+        self, image_bytes: bytes, page_num: int, is_handwritten: bool = False, max_retries: int = 1
     ) -> dict:
-        """
-        OCR + Structure extraction in ORIGINAL language.
-        Does NOT translate — that's the translator's job.
-        Retries only on parse failure, not on confidence threshold.
-        """
+        """OCR + Structure extraction via centralized AI client."""
         for attempt in range(max_retries + 1):
             prompt = self._build_ocr_prompt(page_num, False, attempt > 0)
-            use_json_mode = attempt < 2  # First 2 attempts use JSON mode
-
+            
             try:
-                from PIL import Image
-                import io
-                img = Image.open(io.BytesIO(image_bytes))
-
-                config_params = {
-                    "temperature": 0.0,
-                    "max_output_tokens": 16384,
-                }
-
-                # Use JSON response mode for reliable parsing
-                if use_json_mode:
-                    config_params["response_mime_type"] = "application/json"
-
-                response = await self.client.aio.models.generate_content(
-                    model=settings.GEMINI_VISION_MODEL,
-                    contents=[prompt, img],
-                    config=genai.types.GenerateContentConfig(**config_params)
-                )
-
-                # Handle potential None response
-                raw = None
-                try:
-                    raw = response.text
-                except (ValueError, AttributeError):
-                    if hasattr(response, 'candidates') and response.candidates:
-                        for part in response.candidates[0].content.parts:
-                            if hasattr(part, 'text') and part.text:
-                                raw = part.text
-                                break
-
-                if not raw:
-                    print(f"  ⚠️ Page {page_num + 1}, attempt {attempt + 1}: Empty response from model")
+                raw_text = await call_ai_async(prompt, image_bytes=image_bytes, response_mime_type="application/json")
+                if not raw_text:
                     continue
-
-                data = extract_json_from_response(raw)
-
+                
+                data = extract_json_from_response(raw_text)
                 if not data:
-                    preview = raw[:500].replace('\n', '\\n')
-                    print(f"  ⚠️ Page {page_num + 1}, attempt {attempt + 1}: JSON parse failed")
-                    print(f"     Raw response preview: {preview}")
                     continue
-
-                # Report ACTUAL confidence — no artificial boosting
+                    
+                # Success
                 conf = data.get("confidence_score", 70)
-                if isinstance(conf, float) and conf <= 1.0:
-                    conf = int(conf * 100)
-                conf = max(1, min(100, int(conf)))
-                data["confidence_score"] = conf
-
-                print(f"  ✅ Page {page_num + 1}: OCR confidence {conf}% (attempt {attempt + 1})")
+                data["confidence_score"] = max(1, min(100, int(conf)))
+                print(f"  [OK] Page {page_num + 1}: OCR success (via HTTP)")
                 return data
 
             except Exception as e:
-                error_msg = str(e)
-                print(f"  ❌ Page {page_num + 1}, attempt {attempt + 1} error: {error_msg}")
-
-                # If JSON mode not supported, retry without it
-                if "response_mime_type" in error_msg.lower() or "json" in error_msg.lower():
-                    print(f"     JSON mode not supported, falling back to text mode...")
-                    try:
-                        from PIL import Image
-                        import io
-                        img = Image.open(io.BytesIO(image_bytes))
-                        response = await self.client.aio.models.generate_content(
-                            model=settings.GEMINI_VISION_MODEL,
-                            contents=[prompt, img],
-                            config=genai.types.GenerateContentConfig(
-                                temperature=0.0,
-                                max_output_tokens=16384,
-                            )
-                        )
-                        raw = response.text if response.text else None
-                        if raw:
-                            data = extract_json_from_response(raw)
-                            if data:
-                                conf = data.get("confidence_score", 70)
-                                if isinstance(conf, float) and conf <= 1.0:
-                                    conf = int(conf * 100)
-                                data["confidence_score"] = max(1, min(100, int(conf)))
-                                print(f"  ✅ Page {page_num + 1}: OCR confidence {data['confidence_score']}% (text mode, attempt {attempt + 1})")
-                                return data
-                    except Exception as fallback_err:
-                        print(f"  ❌ Text mode fallback also failed: {str(fallback_err)}")
-
+                print(f"  [ERROR] Page {page_num + 1} API Error: {str(e)}")
                 if attempt == max_retries:
                     return None
-
+        return None
         return None
 
     def _build_ocr_prompt(self, page_num: int, is_handwritten: bool, is_retry: bool) -> str:
@@ -439,7 +373,7 @@ FINAL RULES:
             source_regions=source_regions,
             metadata={
                 "source": "PDFParser",
-                "extraction_method": f"{settings.GEMINI_VISION_MODEL}_ocr",
+                "extraction_method": f"{settings.OPENAI_VISION_MODEL}_ocr",
                 "document_type": doc_type,
                 "text_original": merged_text,
                 "pages_processed": len(results),

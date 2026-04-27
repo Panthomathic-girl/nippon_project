@@ -3,7 +3,7 @@ import uuid
 import aiofiles
 from fastapi import UploadFile, HTTPException, status
 from config import settings
-import magic
+import mimetypes
 
 
 def validate_file(file: UploadFile):
@@ -31,8 +31,6 @@ async def save_upload(file: UploadFile) -> str:
 
 
 def get_mime_type(file_path: str) -> str:
-    """Detect MIME type from file content."""
-    try:
-        return magic.from_file(file_path, mime=True)
-    except:
-        return "application/octet-stream"
+    """Detect MIME type from file extension."""
+    mime_type, _ = mimetypes.guess_type(file_path)
+    return mime_type or "application/octet-stream"

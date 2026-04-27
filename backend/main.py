@@ -37,12 +37,13 @@ async def poll_emails_loop():
                 try:
                     for file_path, original_filename, ext in attachments:
                         logger.info(f"   Processing: {original_filename} ({ext})")
-                        await _process_document_pipeline(
+                        from data_ingestion.service import ingest_pending_document
+                        await ingest_pending_document(
                             db=db,
                             file_path=file_path,
                             original_filename=original_filename,
                             ext=ext,
-                            target_language="English"
+                            source="email"
                         )
                 finally:
                     db.close()
