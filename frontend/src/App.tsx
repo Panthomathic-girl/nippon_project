@@ -20,6 +20,8 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [processingDocId, setProcessingDocId] = useState<string | null>(null);
+  const [processingProgress, setProcessingProgress] = useState(0);
 
   const toggleSidebar = useCallback(() => setSidebarOpen((prev) => !prev), []);
 
@@ -44,6 +46,16 @@ export default function App() {
     void refreshDocuments();
   }, []);
 
+  // Auto-refresh to pick up new email uploads
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      if (!processingDocId) {
+        void refreshDocuments();
+      }
+    }, 30000); // Refresh every 30 seconds
+    return () => window.clearInterval(interval);
+  }, [processingDocId]);
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(""), 2400);
@@ -52,7 +64,8 @@ export default function App() {
 
   const stats = useMemo(() => {
     const done = documents.filter((document) => document.status === "parsed").length;
-    const pending = pendingUploads.filter((item) => item.status !== "done").length;
+    const uploaded = documents.filter((document) => document.status === "uploaded").length;
+    const pending = pendingUploads.filter((item) => item.status !== "done").length + uploaded;
     return { done, pending };
   }, [documents, pendingUploads]);
 
@@ -121,6 +134,32 @@ export default function App() {
             : item,
         ),
       );
+    }
+  };
+
+  /** Process an already-uploaded document (e.g., from email) */
+  const handleProcessUploaded = async (document: DocumentRecord, targetLanguage: string) => {
+    setProcessingDocId(document.id);
+    setProcessingProgress(8);
+
+    let value = 8;
+    const timer = window.setInterval(() => {
+      value = Math.min(value + Math.random() * 14, 94);
+      setProcessingProgress(value);
+    }, 380);
+
+    try {
+      const result = await api.processDocument(document.id, targetLanguage);
+      window.clearInterval(timer);
+      setProcessingProgress(100);
+      await refreshDocuments(result.document_id);
+      setToast(`Processed as ${formatCategory(result.category)}`);
+    } catch (error) {
+      window.clearInterval(timer);
+      setToast(error instanceof Error ? error.message : "Processing failed");
+    } finally {
+      setProcessingDocId(null);
+      setProcessingProgress(0);
     }
   };
 
@@ -216,13 +255,27 @@ export default function App() {
                   Loading uploaded documents…
                 </div>
               ) : (
-                documents.map((document) => (
+                documents
+                  .filter((doc) => {
+                    // Hide documents with status "parsing" if a pending upload for the same file is active
+                    if (doc.status === "parsing") {
+                      const hasActivePending = pendingUploads.some(
+                        (p) => p.status === "uploading" && p.file.name === doc.original_filename
+                      );
+                      if (hasActivePending) return false;
+                    }
+                    return true;
+                  })
+                  .map((document) => (
                   <DocumentRow
                     key={document.id}
                     document={document}
                     highlighted={activeDocument?.id === document.id}
                     onView={openDocument}
                     onDelete={handleDeleteDocument}
+                    onProcess={handleProcessUploaded}
+                    processingId={processingDocId}
+                    processingProgress={processingProgress}
                   />
                 ))
               )}
@@ -261,4 +314,5 @@ export default function App() {
     </div>
   );
 }
+
 

@@ -10,7 +10,7 @@ Key improvements:
 """
 
 import re
-from google import genai
+from openai import AsyncOpenAI
 from groq import Groq
 from config import settings
 from utils.json_extractor import extract_json_from_response
@@ -38,9 +38,9 @@ INVOICE_SIGNALS_EN = [
 ]
 
 
-def get_gemini_client():
-    if settings.GOOGLE_API_KEY:
-        return genai.Client(api_key=settings.GOOGLE_API_KEY)
+def get_openai_client():
+    if settings.OPENAI_API_KEY:
+        return AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
     return None
 
 
@@ -162,11 +162,11 @@ async def classify_document(
         return keyword_result
 
     # Stage 2: LLM classification for ambiguous cases
-    client = get_gemini_client()
+    client = get_openai_client()
     if not client:
         if keyword_result:
             return keyword_result
-        return {"category": "others", "confidence": 50, "reason": "No GOOGLE_API_KEY and no keyword match"}
+        return {"category": "others", "confidence": 50, "reason": "No OPENAI_API_KEY and no keyword match"}
 
     import json
     table_text = ""
@@ -182,30 +182,36 @@ async def classify_document(
         is_retry = attempt > 0
         retry_note = ""
         if is_retry:
-            retry_note = "IMPORTANT: Be MORE decisive this time."
+            retry_note = "IMPORTANT: Be MORE decisive this time. Pick the BEST matching category with higher confidence."
 
-        prompt = f"""You are a document classification expert for Japanese business documents.
+        prompt = f"""You are an expert document classification engine for business documents in any language.
 {retry_note}
 
-CATEGORIES:
+STEP 1 — Analyze the document text carefully. Look for these specific indicators:
 
 PURCHASE ORDER (purchase_order):
-- From BUYER requesting goods from seller
-- Key indicators: PO number, 発注書, 注文書, item list with quantities, delivery dates
-- Often has: supplier name, delivery address, order quantities
+- Document issued BY a BUYER TO a SELLER requesting goods/services
+- Strong indicators: "Purchase Order", "PO Number", "PO#", "Order Form", "発注書", "注文書", "発注"
+- Contains: item list with quantities and prices, delivery dates/addresses, order quantities
+- Direction: buyer is PLACING an order (requesting fulfillment)
+- Often has: "Ship To", "Deliver To", "納品先", "delivery date", "納期"
 
 INVOICE (invoice):
-- From SELLER requesting payment from buyer
-- Key indicators: Invoice number, 請求書, amounts/totals, payment terms, due dates
-- Often has: billing address, tax amounts, payment instructions
+- Document issued BY a SELLER TO a BUYER requesting PAYMENT for goods/services delivered
+- Strong indicators: "Invoice", "Invoice Number", "INV#", "Bill", "Tax Invoice", "請求書", "インボイス"
+- Contains: amounts due, payment terms, due dates, tax calculations, billing details
+- Direction: seller is REQUESTING payment
+- Often has: "Amount Due", "Payment Due", "Due Date", "支払期限", "Bank Details", "振込先"
 
 OTHERS:
-- Anything that does NOT clearly match above (delivery notes, quotations, general docs)
+- Delivery notes (納品書), quotations (見積書), receipts, contracts, general documents
+- Anything that does NOT clearly match purchase_order or invoice
 
-RULES:
-- Report your ACTUAL confidence (50-100). Do NOT inflate.
-- If clearly a PO → 90-100, if probably a PO → 70-89, if unsure → 50-69
-- If unclear → "others" with honest confidence
+STEP 2 — Classify the document:
+- Look at the DOCUMENT TITLE first — it's the strongest signal
+- Then check for category-specific keywords in the text and table headers
+- Consider the overall document structure and purpose
+- Assign confidence: 90-100 for clear matches, 75-89 for probable matches, 50-74 for uncertain
 
 DOCUMENT TEXT:
 {extracted_text[:4000]}
@@ -213,44 +219,18 @@ DOCUMENT TEXT:
 {table_text}
 
 RETURN ONLY RAW JSON with this structure:
-{{"category": "purchase_order or invoice or others", "confidence": 85, "reason": "brief explanation"}}"""
+{{"category": "purchase_order or invoice or others", "confidence": 85, "reason": "brief explanation citing specific evidence found"}}"""
 
         try:
-            config_params = {
-                "temperature": 0.0,
-                "max_output_tokens": 500,
-                "response_mime_type": "application/json",
-            }
+            response = await client.chat.completions.create(
+                model=settings.OPENAI_TEXT_MODEL,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.0,
+                max_tokens=500,
+                response_format={"type": "json_object"},
+            )
 
-            try:
-                response = await client.aio.models.generate_content(
-                    model=settings.GEMINI_TEXT_MODEL,
-                    contents=prompt,
-                    config=genai.types.GenerateContentConfig(**config_params)
-                )
-            except Exception as json_mode_err:
-                if "response_mime_type" in str(json_mode_err).lower() or "json" in str(json_mode_err).lower():
-                    response = await client.aio.models.generate_content(
-                        model=settings.GEMINI_TEXT_MODEL,
-                        contents=prompt,
-                        config=genai.types.GenerateContentConfig(
-                            temperature=0.0,
-                            max_output_tokens=500,
-                        )
-                    )
-                else:
-                    raise json_mode_err
-
-            # Handle potential None response
-            raw = None
-            try:
-                raw = response.text
-            except (ValueError, AttributeError):
-                if hasattr(response, 'candidates') and response.candidates:
-                    for part in response.candidates[0].content.parts:
-                        if hasattr(part, 'text') and part.text:
-                            raw = part.text
-                            break
+            raw = response.choices[0].message.content if response.choices else None
 
             if not raw:
                 print(f"  ⚠️ Classification attempt {attempt + 1}: Empty response")

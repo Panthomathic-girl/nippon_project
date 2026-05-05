@@ -1,7 +1,7 @@
 import json
 import re
 from typing import Any
-from google import genai
+from openai import AsyncOpenAI
 from groq import Groq
 from config import settings
 from utils.json_extractor import extract_json_from_response
@@ -40,6 +40,7 @@ IGNORED_KEYS = {
     "normalized",
     "field_key",
     "bounding_boxes",
+    "currency",
 }
 
 STANDARD_FIELD_DEFS = {
@@ -48,7 +49,11 @@ STANDARD_FIELD_DEFS = {
         "buyer": "Buyer",
         "document_number": "Document Number",
         "document_date": "Document Date",
-        "currency": "Currency",
+        "document_title": "Document Title",
+        "from_department": "From (Department/Society)",
+        "contact_info": "Contact Info",
+        "buyer_contact": "Buyer Contact",
+        "person_in_charge": "Person In Charge",
         "subtotal": "Subtotal",
         "tax_rate": "Tax Rate",
         "tax_amount": "Tax Amount",
@@ -101,7 +106,6 @@ FIELD_ALIASES = {
     "due_date": ["due_date", "payment_due_date"],
     "ship_to": ["ship_to", "delivery_to", "ship address", "delivery_location", "delivery_destination"],
     "bill_to": ["bill_to", "billing_to", "billing address"],
-    "currency": ["currency"],
     "payment_terms": ["payment_terms", "terms", "payment condition", "payment_conditions"],
     "payment_method": ["payment_method", "pay_method", "method_of_payment"],
     "bank_details": ["bank_details", "bank_info", "bank_name", "account_number", "bank_account"],
@@ -113,12 +117,17 @@ FIELD_ALIASES = {
     "tracking_number": ["tracking_number", "tracking_no", "shipment_number"],
     "notes": ["notes", "remarks", "comment", "terms_and_conditions"],
     "document_number": ["document_number", "reference_number", "reference no", "ref_number"],
+    "document_title": ["document_title", "title"],
+    "from_department": ["from_department", "from_society_budget", "from_society", "from_budget", "from", "department", "society_budget"],
+    "contact_info": ["contact_info", "contact", "phone", "fax", "email"],
+    "buyer_contact": ["buyer_contact", "customer_contact"],
+    "person_in_charge": ["person_in_charge", "authorized_person", "signatory", "approved_by", "prepared_by"],
 }
 
 
-def _get_gemini_client():
-    if settings.GOOGLE_API_KEY:
-        return genai.Client(api_key=settings.GOOGLE_API_KEY)
+def _get_openai_client():
+    if settings.OPENAI_API_KEY:
+        return AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
     return None
 
 
@@ -291,7 +300,7 @@ def _normalize_bbox(region: dict[str, Any]) -> dict[str, Any] | None:
     if width <= 0 or height <= 0:
         return None
 
-    # Logic to handle [0-1], [0-100] (%), or [0-1000] (Gemini standard)
+    # Logic to handle [0-1], [0-100] (%), or [0-1000] (AI Vision standard)
     # If any value is > 1.1, we assume it's NOT in 0-1 range.
     if any(v > 1.1 for v in [x, y, width, height]):
         if any(v > 100 for v in [x, y, width, height]):
@@ -669,7 +678,7 @@ def _extract_regex_fields(text: str, category: str) -> dict[str, Any]:
 
 
 async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_type: str, target_language: str = "English") -> dict[str, Any]:
-    client = _get_gemini_client()
+    client = _get_openai_client()
     if not client:
         return {}
 
@@ -699,15 +708,41 @@ async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_ty
     prompt = f"""You are a high-precision data extraction engine for business documents.
 Your goal is 100% ACCURACY in converting unstructured content into structured JSON.
 
+FIELD IDENTIFICATION RULES (CRITICAL):
+
+SUPPLIER vs BUYER:
+- On an INVOICE: the company at the TOP (with logo/letterhead) is the SUPPLIER (seller). The party labeled "Invoice to:", "Bill to:", "Customer:" is the BUYER.
+- On a PURCHASE ORDER/REQUISITION: the company ISSUING the document (logo at top) is the BUYER. The company being ordered FROM is the SUPPLIER.
+- Copy FULL company/person names exactly as written.
+
+DATES:
+- "document_date": The PRIMARY issue/creation date.
+- "delivery_date": Delivery/shipping/required date (look for "DATE REQUIRED", "Delivery Date").
+- Copy dates exactly as written.
+
+FROM / DEPARTMENT:
+- Look for "FROM:" or "FROM: SOCIETY/BUDGET" — capture the handwritten value next to it EXACTLY.
+- Use key "from_department" for this field.
+
+AMOUNTS:
+- "total_amount": The FINAL/GRAND total or total price.
+- CRITICAL FOR HANDWRITTEN PRICES: Read each digit individually. '6' has a curved loop — do NOT misread as '4'.
+- Copy with currency symbols exactly (e.g. "£60,000", "$8,798", "¥10,000").
+
+FOOTER & SIGNATURES:
+- Look for labels at the bottom like "TWO AUTHORISED SIGNATURES", "FINANCE DEPT. AUTHORISATION", "PREPARED BY", "APPROVED BY".
+- Extract these as DYNAMIC FIELDS if they are present.
+- Use the exact label as the field name.
+
 Rules:
 1. {value_instruction}
 2. {company_instruction}
-3. Standard keys use: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, currency, payment_terms, total_amount, subtotal, tax_rate, tax_amount, payment_method, bank_details, notes, document_number, document_date.
+3. Standard keys use: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, payment_terms, total_amount, subtotal, tax_rate, tax_amount, payment_method, bank_details, notes, document_number, document_date, document_title, from_department, contact_info, buyer_contact, person_in_charge.
 4. Product names/codes: Extract EXACTLY as written. Do NOT transliterate or translate.
-5. line_items: Extract every row precisely. The "fields" and "raw_row" should contain the SAME values.
-6. Numbers: Preserve exact formatting — "$1,600" stays as "$1,600", "750,52 €" stays as "750,52 €".
+5. line_items: Extract EVERY row from the table. Use the EXACT column headers from the document as keys in both "fields" and "raw_row". Do NOT rename column headers. Count the rows and make sure ALL rows are included.
+6. Numbers: Preserve exact formatting — "£60,000" stays as "£60,000".
 7. The "summary" field should be written in {target_language}.
-8. Report TRUE confidence (50-100) based on OCR quality.
+8. Report TRUE confidence (50-100) based on OCR quality and field identification certainty.
 9. RETURN ONLY VALID JSON.
 {glossary_section}
 
@@ -728,11 +763,22 @@ JSON format:
   ],
   "dynamic_fields": [
     {{
-      "key": "payment_method",
-      "label": "Payment Method",
-      "value": "Bank Transfer",
-      "value_original": "Bank Transfer",
-      "value_english": "Bank Transfer",
+      "key": "two_authorised_signatures",
+      "label": "TWO AUTHORISED SIGNATURES",
+      "value": "[Signature Present]",
+      "value_original": "[Signature Present]",
+      "value_english": "[Signature Present]",
+      "confidence": 90,
+      "source": "ai_schema",
+      "is_dynamic": true,
+      "data_type": "string"
+    }},
+    {{
+      "key": "finance_dept_authorisation",
+      "label": "FINANCE DEPT. AUTHORISATION",
+      "value": "A. Zeri",
+      "value_original": "A. Zeri",
+      "value_english": "A. Zeri",
       "confidence": 90,
       "source": "ai_schema",
       "is_dynamic": true,
@@ -742,8 +788,8 @@ JSON format:
   "line_items": [
     {{
       "row_number": 1,
-      "fields": {{"description": "Logo Design", "quantity": "5", "unit_price": "$100", "amount": "$500"}},
-      "raw_row": {{"description": "Logo Design", "quantity": "5", "unit_price": "$100", "amount": "$500"}},
+      "fields": {{"NO": "1", "DESCRIPTION": "Logo Design", "QTY": "5", "PRICE": "$100", "TOTAL": "$500"}},
+      "raw_row": {{"NO": "1", "DESCRIPTION": "Logo Design", "QTY": "5", "PRICE": "$100", "TOTAL": "$500"}},
       "confidence": 95,
       "source": "ai_schema"
     }}
@@ -751,46 +797,29 @@ JSON format:
   "summary": "A concise 2-4 sentence {target_language} summary describing the document type, parties involved, key items, and purpose."
 }}
 
+CRITICAL LINE ITEMS RULES:
+- Use the EXACT column header text from the document as the JSON keys in "fields" and "raw_row"
+- Do NOT rename or normalize column names.
+- Extract ALL rows from the table — count them and verify the count
+
+CRITICAL FIELD IDENTIFICATION:
+- Supplier and buyer MUST follow the identification rules above based on document type
+- All amounts must be copied with exact formatting and currency symbols (e.g. £60,000)
+- All footer signature labels MUST be captured in dynamic_fields.
+
 Document content:
 {json.dumps(prompt_payload, ensure_ascii=False)}"""
 
     try:
-        config_params = {
-            "temperature": 0.1,
-            "max_output_tokens": 16384,
-            "response_mime_type": "application/json",
-        }
+        response = await client.chat.completions.create(
+            model=settings.OPENAI_TEXT_MODEL,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.1,
+            max_tokens=16384,
+            response_format={"type": "json_object"},
+        )
 
-        try:
-            response = await client.aio.models.generate_content(
-                model=settings.GEMINI_TEXT_MODEL,
-                contents=prompt,
-                config=genai.types.GenerateContentConfig(**config_params)
-            )
-        except Exception as json_mode_err:
-            if "response_mime_type" in str(json_mode_err).lower() or "json" in str(json_mode_err).lower():
-                print(f"  ⚠️ Field schema JSON mode not supported, using text mode")
-                response = await client.aio.models.generate_content(
-                    model=settings.GEMINI_TEXT_MODEL,
-                    contents=prompt,
-                    config=genai.types.GenerateContentConfig(
-                        temperature=0.1,
-                        max_output_tokens=16384,
-                    )
-                )
-            else:
-                raise json_mode_err
-
-        # Handle potential None response
-        raw = None
-        try:
-            raw = response.text
-        except (ValueError, AttributeError):
-            if hasattr(response, 'candidates') and response.candidates:
-                for part in response.candidates[0].content.parts:
-                    if hasattr(part, 'text') and part.text:
-                        raw = part.text
-                        break
+        raw = response.choices[0].message.content if response.choices else None
 
         if not raw:
             print(f"  ⚠️ Field schema: Empty response from model")

@@ -41,57 +41,6 @@ export type PageDimension = {
   unit: string;
 };
 
-/* ── Color-coded validation types ──────────────────────────────── */
-
-export type RegionRect = {
-  page: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-};
-
-export type HeaderRegion = {
-  field_key: string;
-  label: string;
-  value: string;
-  value_original: string;
-  color: string;
-  confidence: number;
-  region: RegionRect | null;
-  bboxes: RegionRect[];
-  status: "mapped" | "unmapped";
-};
-
-export type TableColumn = {
-  column_key: string;
-  label: string;
-  label_original?: string;
-  color: string;
-  region: RegionRect | null;
-  bboxes: RegionRect[];
-};
-
-export type TableCell = {
-  column_key: string;
-  value: string;
-  value_original?: string;
-  color: string;
-  bboxes?: RegionRect[];
-};
-
-export type TableRow = {
-  row_number: number;
-  cells: TableCell[];
-  confidence: number;
-};
-
-export type ColorRegions = {
-  header_regions: HeaderRegion[];
-  table_columns: TableColumn[];
-  table_rows: TableRow[];
-};
-
 /* ── Document data types ───────────────────────────────────────── */
 
 export type RawContent = {
@@ -99,16 +48,8 @@ export type RawContent = {
   tables?: Array<Record<string, string>>;
   metadata?: Record<string, unknown> & {
     page_dimensions?: PageDimension[];
-    source_regions?: {
-      fields?: BoundingBox[];
-      line_items?: Array<BoundingBox & { row_number?: number }>;
-    };
   };
   page_dimensions?: PageDimension[];
-  source_regions?: {
-    fields?: BoundingBox[];
-    line_items?: Array<BoundingBox & { row_number?: number }>;
-  };
   normalized_fields?: ExtractedField[];
   dynamic_fields?: ExtractedField[];
   field_schema?: Array<{
@@ -121,7 +62,6 @@ export type RawContent = {
   line_items?: LineItem[];
   confidence_score?: number;
   language?: string;
-  color_regions?: ColorRegions;
   summary?: string;
 };
 
@@ -134,6 +74,7 @@ export type DocumentRecord = {
   raw_content?: RawContent;
   status: string;
   category: string;
+  upload_source?: string;
   classification_confidence?: number;
   classification_reason?: string;
   error_message?: string | null;

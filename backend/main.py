@@ -10,13 +10,13 @@ from config import settings
 from data_ingestion.router import router as ingestion_router
 from database.session import init_db, SessionLocal
 from utils.email_utils import download_attachments_from_unread
-from data_ingestion.service import _process_document_pipeline
+from data_ingestion.service import upload_only
 import uvicorn
 import asyncio
 from loguru import logger
 
 async def poll_emails_loop():
-    """Background loop to check for emails and process documents."""
+    """Background loop to check for emails and upload documents (no auto-processing)."""
     logger.info("📧 Email polling background task started.")
     logger.info(f"   Email: {settings.EMAIL_USER}")
     logger.info(f"   Host: {settings.EMAIL_HOST}")
@@ -32,17 +32,17 @@ async def poll_emails_loop():
             if attachments:
                 logger.info(f"📎 Found {len(attachments)} attachments from automated email flow.")
                 
-                # ── 2. Process each attachment ──
+                # ── 2. Upload each attachment (NO processing) ──
                 db = SessionLocal()
                 try:
                     for file_path, original_filename, ext in attachments:
-                        logger.info(f"   Processing: {original_filename} ({ext})")
-                        await _process_document_pipeline(
+                        logger.info(f"   Uploading: {original_filename} ({ext}) — source: email")
+                        await upload_only(
                             db=db,
                             file_path=file_path,
                             original_filename=original_filename,
                             ext=ext,
-                            target_language="English"
+                            upload_source="email",
                         )
                 finally:
                     db.close()

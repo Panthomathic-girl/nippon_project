@@ -100,22 +100,35 @@ def preprocess_image_bytes(image_bytes: bytes, dpi: int = 300) -> bytes:
     # --- Noisy/scanned image: apply enhancement filters ---
     print("    🔧 Noisy/scanned image detected — applying enhancement filters")
     img = Image.open(io.BytesIO(image_bytes))
-    if img.mode != "L":
-        gray = img.convert("L")
-    else:
-        gray = img.copy()
 
-    # Contrast enhancement (balanced for OCR logic)
-    # We use a moderate 1.5x boost to avoid burning out faint strokes
-    gray = ImageEnhance.Contrast(gray).enhance(1.5)
+    # Step 1: Convert to RGB first to preserve any color information
+    if img.mode == "RGBA":
+        background = Image.new("RGB", img.size, (255, 255, 255))
+        background.paste(img, mask=img.split()[3])
+        img = background
+    elif img.mode != "RGB":
+        img = img.convert("RGB")
 
-    # Advanced Sharpening (Unsharp Mask)
-    # This keeps characters crisp for mapping without the 'bloating' of a MinFilter
-    final = gray.filter(ImageFilter.UnsharpMask(radius=1.5, percent=180, threshold=2))
+    # Step 2: Slight brightness boost for dark scans
+    brightness = ImageStat.Stat(img.convert("L")).mean[0]
+    if brightness < 120:
+        img = ImageEnhance.Brightness(img).enhance(1.3)
 
-    final_rgb = final.convert("RGB")
+    # Step 3: Denoise with median filter (removes speckle noise without blurring text)
+    img = img.filter(ImageFilter.MedianFilter(size=3))
+
+    # Step 4: Contrast enhancement (balanced for OCR)
+    img = ImageEnhance.Contrast(img).enhance(1.6)
+
+    # Step 5: Advanced Sharpening (Unsharp Mask)
+    # Keeps characters crisp for mapping without the 'bloating' of a MinFilter
+    img = img.filter(ImageFilter.UnsharpMask(radius=1.5, percent=200, threshold=2))
+
+    # Step 6: Color enhancement to make text stand out
+    img = ImageEnhance.Color(img).enhance(0.5)  # Reduce color noise while keeping structure
+
     buf = io.BytesIO()
-    final_rgb.save(buf, format="PNG", optimize=True)
+    img.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
 
 

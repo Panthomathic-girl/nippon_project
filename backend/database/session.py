@@ -22,3 +22,18 @@ def init_db() -> None:
     import data_ingestion.models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+
+    # ── Migration: Add upload_source column if missing ──
+    # create_all won't add columns to existing tables, so we do it manually.
+    try:
+        with engine.connect() as conn:
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    "ALTER TABLE documents ADD COLUMN upload_source VARCHAR(20) DEFAULT 'manual'"
+                )
+            )
+            conn.commit()
+            print("  ✅ Migration: Added 'upload_source' column to documents table.")
+    except Exception:
+        # Column already exists — safe to ignore
+        pass

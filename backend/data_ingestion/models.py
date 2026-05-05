@@ -15,6 +15,7 @@ class Document(Base):
     upload_path = Column(String(1000))  # local/S3 path
     raw_content = Column(JSON)  # parsed text, tables, metadata (using JSON/JSONB)
     status = Column(String(50), default="uploaded")  # uploaded, parsing, parsed, failed
+    upload_source = Column(String(20), default="manual")  # "manual" or "email"
     category = Column(String(50), default="others")
     classification_confidence = Column(BigInteger)
     classification_reason = Column(Text)

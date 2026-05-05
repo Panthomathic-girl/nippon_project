@@ -10,6 +10,7 @@ class DocumentUploadResponse(BaseModel):
     file_type: str
     status: str
     category: str = "others"
+    upload_source: str = "manual"
     message: str
 
 
@@ -36,6 +37,7 @@ class DocumentDetailResponse(BaseModel):
     raw_content: Optional[Dict[str, Any]] = None
     status: str
     category: str = "others"
+    upload_source: str = "manual"
     classification_confidence: Optional[int] = None  # 1-100 percentage
     classification_reason: Optional[str] = None
     error_message: Optional[str] = None

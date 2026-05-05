@@ -6,6 +6,7 @@ Key improvements:
 2. Removed naive substring-based classification override
 3. Passes metadata to classifier for Japanese keyword detection
 4. Glossary post-processing applied to final output
+5. Email attachments are upload-only (no auto-processing)
 """
 
 import os
@@ -19,7 +20,6 @@ from utils.translator import translate_to_english
 from utils.classifier import classify_document
 from utils.field_schema import build_dynamic_field_payload
 from utils.glossary import apply_glossary_to_dict
-from utils.coordinate_mapper import generate_color_regions
 from data_ingestion.parsers.parser_factory import get_parser
 from uuid import UUID
 
@@ -27,23 +27,24 @@ from uuid import UUID
 
 async def ingest_document(db: Session, file: UploadFile, target_language: str = "English") -> DocumentUploadResponse:
     """
-    API Entry Point: 1. Validate → 2. Save → 3. Run Pipeline
+    API Entry Point (manual upload): 1. Validate → 2. Save → 3. Run Pipeline
     """
     ext = validate_file(file)
     file_path = await save_upload(file)
     
-    return await _process_document_pipeline(db, file_path, file.filename, ext, target_language)
+    return await _process_document_pipeline(db, file_path, file.filename, ext, target_language, upload_source="manual")
 
 
-async def _process_document_pipeline(
-    db: Session, 
-    file_path: str, 
-    original_filename: str, 
-    ext: str, 
-    target_language: str = "English"
+async def upload_only(
+    db: Session,
+    file_path: str,
+    original_filename: str,
+    ext: str,
+    upload_source: str = "email",
 ) -> DocumentUploadResponse:
     """
-    Core Pipeline: 3. Parse/OCR → 4. Translate → 5. Classify → 6. Field Schema → 7. Store
+    Upload-only: Save file to DB with status='uploaded'. No OCR/classification/extraction.
+    Used for email attachments — user must manually press 'Process' later.
     """
     mime_type = get_mime_type(file_path)
     file_size = os.path.getsize(file_path)
@@ -58,7 +59,8 @@ async def _process_document_pipeline(
         file_size_bytes=file_size,
         upload_path=file_path,
         raw_content=None,
-        status="parsing",
+        status="uploaded",
+        upload_source=upload_source,
         category="others",
         classification_confidence=None,
         classification_reason=None,
@@ -67,6 +69,94 @@ async def _process_document_pipeline(
     db.add(document)
     db.commit()
     db.refresh(document)
+
+    print(f"  📥 Uploaded (no processing): {original_filename} — source: {upload_source}")
+
+    return DocumentUploadResponse(
+        document_id=doc_id,
+        filename=original_filename,
+        file_type=ext,
+        status="uploaded",
+        category="others",
+        upload_source=upload_source,
+        message=f"Document uploaded via {upload_source}. Ready for processing.",
+    )
+
+
+async def process_document(db: Session, doc_id: UUID, target_language: str = "English") -> DocumentUploadResponse:
+    """
+    Process an already-uploaded document (triggered by 'Process' button).
+    Looks up the existing DB record and runs the full pipeline on it.
+    """
+    document = db.query(Document).filter(Document.id == doc_id).first()
+    if not document:
+        raise ValueError(f"Document {doc_id} not found")
+
+    if document.status == "parsed":
+        return DocumentUploadResponse(
+            document_id=document.id,
+            filename=document.original_filename,
+            file_type=document.file_type,
+            status="parsed",
+            category=document.category,
+            upload_source=document.upload_source or "manual",
+            message="Document already processed.",
+        )
+
+    return await _process_document_pipeline(
+        db=db,
+        file_path=document.upload_path,
+        original_filename=document.original_filename,
+        ext=document.file_type,
+        target_language=target_language,
+        upload_source=document.upload_source or "manual",
+        existing_document=document,
+    )
+
+
+async def _process_document_pipeline(
+    db: Session, 
+    file_path: str, 
+    original_filename: str, 
+    ext: str, 
+    target_language: str = "English",
+    upload_source: str = "manual",
+    existing_document: Document = None,
+) -> DocumentUploadResponse:
+    """
+    Core Pipeline: 3. Parse/OCR → 4. Translate → 5. Classify → 6. Field Schema → 7. Store
+    """
+    mime_type = get_mime_type(file_path)
+    file_size = os.path.getsize(file_path)
+
+    if existing_document:
+        # Re-use existing document record (e.g., from email upload or re-process)
+        document = existing_document
+        doc_id = document.id
+        document.status = "parsing"
+        db.add(document)
+        db.commit()
+    else:
+        # Create a new document record
+        doc_id = uuid.uuid4()
+        document = Document(
+            id=doc_id,
+            original_filename=original_filename,
+            file_type=ext,
+            mime_type=mime_type,
+            file_size_bytes=file_size,
+            upload_path=file_path,
+            raw_content=None,
+            status="parsing",
+            upload_source=upload_source,
+            category="others",
+            classification_confidence=None,
+            classification_reason=None,
+            error_message=None,
+        )
+        db.add(document)
+        db.commit()
+        db.refresh(document)
 
     try:
         # ── Step 3: Parse / OCR ──
@@ -130,15 +220,6 @@ async def _process_document_pipeline(
         metadata["schema_generation"] = "dynamic"
         parsed_dict["metadata"] = metadata
 
-        # ── Step 6b: Generate color regions for validation UI ──
-        color_regions = generate_color_regions(
-            field_payload["normalized_fields"],
-            field_payload["dynamic_fields"],
-            field_payload["line_items"],
-            metadata,
-        )
-        parsed_dict["color_regions"] = color_regions
-
         # ── Step 7: Store ──
         document.raw_content = parsed_dict
         document.status = "parsed"
@@ -158,6 +239,7 @@ async def _process_document_pipeline(
             file_type=ext,
             status="parsed",
             category=category,
+            upload_source=document.upload_source or upload_source,
             message=f"Document classified as: {category.replace('_', ' ').title()}",
         )
     except Exception as e:

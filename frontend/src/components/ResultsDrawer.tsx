@@ -7,7 +7,7 @@ import {
   formatCategory,
   toCsv,
 } from "../lib/utils";
-import type { DocumentRecord, HeaderRegion, TableColumn, TableRow } from "../types";
+import type { DocumentRecord } from "../types";
 import { DocumentViewer } from "./DocumentViewer";
 
 type ResultsDrawerProps = {
@@ -19,8 +19,6 @@ type ResultsDrawerProps = {
 export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerProps) {
   const [fileUrl, setFileUrl] = useState("");
   const [toast, setToast] = useState("");
-  const [activeFieldKey, setActiveFieldKey] = useState<string | null>(null);
-  const [activeColumnKey, setActiveColumnKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (!document) {
@@ -36,24 +34,31 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // ── Color regions from backend ──────────────────────────────────
-  const colorRegions = document?.raw_content?.color_regions;
-  const headerRegions: HeaderRegion[] = colorRegions?.header_regions ?? [];
-  const tableColumns: TableColumn[] = colorRegions?.table_columns ?? [];
-  const tableRows: TableRow[] = colorRegions?.table_rows ?? [];
-
-  // ── Fallback: use old fields if no color_regions exist ──────────
-  const fallbackFields = useMemo(() => {
-    if (headerRegions.length > 0) return [];
+  // ── Fields from backend ──────────────────────────────────────────
+  const allFields = useMemo(() => {
     const n = document?.raw_content?.normalized_fields ?? [];
     const d = document?.raw_content?.dynamic_fields ?? [];
     return [...n, ...d];
-  }, [document, headerRegions.length]);
+  }, [document]);
 
-  const fallbackLineItems = useMemo(() => {
-    if (tableRows.length > 0) return [];
+  const lineItems = useMemo(() => {
     return document?.raw_content?.line_items ?? [];
-  }, [document, tableRows.length]);
+  }, [document]);
+
+  // Collect unique column keys from line items
+  const columnKeys = useMemo(() => {
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    for (const item of lineItems) {
+      for (const k of Object.keys(item.fields || {})) {
+        if (!seen.has(k)) {
+          keys.push(k);
+          seen.add(k);
+        }
+      }
+    }
+    return keys;
+  }, [lineItems]);
 
   if (!document) return null;
 
@@ -71,7 +76,7 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
     setToast("CSV downloaded");
   };
 
-  const totalFields = headerRegions.length + tableRows.length || fallbackFields.length + fallbackLineItems.length;
+  const totalFields = allFields.length + lineItems.length;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#07101C]/78 backdrop-blur-sm">
@@ -125,8 +130,6 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
             <DocumentViewer
               document={document}
               previewUrl={fileUrl}
-              activeFieldKey={activeFieldKey}
-              activeColumnKey={activeColumnKey}
             />
           </div>
 
@@ -149,62 +152,13 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
               </span>
             </div>
 
-            {/* ── FIELDS SECTION: Original + Translated ──────── */}
-            {headerRegions.length > 0 ? (
-              <div className="mb-6 space-y-5">
-                {/* ── EXTRACTED FIELDS (Native values) ───────────── */}
-                <div>
-                  <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
-                    Extracted Fields
-                  </div>
-                  <div className="space-y-2">
-                    {headerRegions.map((hr) => (
-                      <button
-                        key={`orig-field-${hr.field_key}`}
-                        type="button"
-                        className="group flex w-full items-stretch overflow-hidden rounded-2xl border border-[#25344C] bg-[#182233]/80 text-left transition hover:border-[#3A5070]"
-                        onMouseEnter={() => {
-                          setActiveFieldKey(hr.field_key);
-                          setActiveColumnKey(null);
-                        }}
-                        onMouseLeave={() => setActiveFieldKey(null)}
-                      >
-                        <div
-                          className="w-[5px] shrink-0 transition-all group-hover:w-[7px]"
-                          style={{ backgroundColor: hr.color }}
-                        />
-                        <div className="flex-1 px-4 py-3">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8BA0C0]">
-                              {hr.label}
-                            </span>
-                            <div className="flex items-center gap-2">
-                              {hr.status === "unmapped" && (
-                                <span className="rounded bg-[#2D3D59] px-1.5 py-0.5 text-[9px] font-bold text-[#8BA0C0]">
-                                  NOT MAPPED
-                                </span>
-                              )}
-                              <span className="text-xs font-semibold text-[#74D6BA]">
-                                {hr.confidence}%
-                              </span>
-                            </div>
-                          </div>
-                          <div className="mt-1 text-base font-semibold text-ink">
-                            {hr.value_original || hr.value || "Not detected"}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ) : fallbackFields.length > 0 ? (
-              /* Fallback: old-style fields when color_regions not available */
+            {/* ── EXTRACTED FIELDS ──────────────────────────── */}
+            {allFields.length > 0 ? (
               <div className="mb-6 space-y-2">
                 <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
-                  Fields
+                  Extracted Fields
                 </div>
-                {fallbackFields.map((field) => (
+                {allFields.map((field) => (
                   <div
                     key={field.key}
                     className="rounded-2xl border border-[#25344C] bg-[#182233]/80 px-4 py-3"
@@ -225,101 +179,49 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
               </div>
             ) : null}
 
-            {/* ── TABLE SECTION: Original (Japanese) + Translated ─ */}
-            {tableColumns.length > 0 && tableRows.length > 0 ? (
-              <div className="space-y-5">
-                {/* ── LINE ITEMS (Native values) ──────────────── */}
-                <div className="rounded-[20px] border border-[#25344C] bg-[#182233]/70 p-4">
-                  <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
-                    Line Items
-                  </div>
-                  <div className="overflow-x-auto">
-                    <table className="w-full border-collapse text-sm">
-                      <thead>
-                        <tr>
-                          {tableColumns.map((col) => (
-                            <th
-                              key={`orig-h-${col.column_key}`}
-                              className="group cursor-pointer border-b border-[#2B3E58] px-3 py-2.5 text-left"
-                              onMouseEnter={() => {
-                                setActiveColumnKey(col.column_key);
-                                setActiveFieldKey(null);
-                              }}
-                              onMouseLeave={() => setActiveColumnKey(null)}
-                            >
-                              <div className="flex items-center gap-2">
-                                <div
-                                  className="h-4 w-[4px] shrink-0 rounded-sm transition-all group-hover:w-[6px]"
-                                  style={{ backgroundColor: col.color }}
-                                />
-                                <span className="text-[11px] font-bold uppercase tracking-wider text-[#A0B6D3]">
-                                  {col.label_original || col.label}
-                                </span>
-                              </div>
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {tableRows.map((row, rowIdx) => (
-                          <tr
-                            key={`orig-row-${row.row_number}-${rowIdx}`}
-                            className="border-b border-[#1E2D42] transition hover:bg-[#1B2940]"
-                          >
-                            {row.cells.map((cell, cellIdx) => (
-                              <td
-                                key={`orig-${row.row_number}-${cell.column_key}-${cellIdx}`}
-                                className="px-3 py-2.5 text-[#D4E0F0]"
-                                onMouseEnter={() => {
-                                  setActiveColumnKey(cell.column_key);
-                                  setActiveFieldKey(null);
-                                }}
-                                onMouseLeave={() => setActiveColumnKey(null)}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <div
-                                    className="h-3 w-[3px] shrink-0 rounded-sm"
-                                    style={{ backgroundColor: cell.color }}
-                                  />
-                                  <span>{cell.value_original || cell.value || "—"}</span>
-                                </div>
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  {tableRows.length > 0 ? (
-                    <div className="mt-3 text-xs text-[#6A82A3]">
-                      {tableRows.length} row{tableRows.length !== 1 ? "s" : ""} ·
-                      Hover a column header to highlight on document
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            ) : fallbackLineItems.length > 0 ? (
-              /* Fallback: old-style line items */
+            {/* ── LINE ITEMS TABLE ──────────────────────────── */}
+            {lineItems.length > 0 && columnKeys.length > 0 ? (
               <div className="rounded-[20px] border border-[#25344C] bg-[#182233]/70 p-4">
                 <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
                   Line Items
                 </div>
-                <div className="space-y-2">
-                  {fallbackLineItems.map((item, index) => (
-                    <div
-                      key={`${item.row_number}-${index}`}
-                      className="rounded-2xl border border-[#25344C] bg-[#121B2A] px-4 py-3"
-                    >
-                      <div className="text-sm text-[#AFC2DF]">
-                        Row {item.row_number}
-                        {item.fields.quantity ? ` · Qty ${item.fields.quantity}` : ""}
-                        {item.fields.size ? ` · ${item.fields.size}` : ""}
-                      </div>
-                      <div className="mt-1 text-base font-medium text-ink">
-                        {item.fields.product_name ?? "Line item"}
-                      </div>
-                    </div>
-                  ))}
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-sm">
+                    <thead>
+                      <tr>
+                        {columnKeys.map((col) => (
+                          <th
+                            key={`h-${col}`}
+                            className="border-b border-[#2B3E58] px-3 py-2.5 text-left"
+                          >
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-[#A0B6D3]">
+                              {col.replace(/_/g, " ")}
+                            </span>
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lineItems.map((item, rowIdx) => (
+                        <tr
+                          key={`row-${item.row_number}-${rowIdx}`}
+                          className="border-b border-[#1E2D42] transition hover:bg-[#1B2940]"
+                        >
+                          {columnKeys.map((col, cellIdx) => (
+                            <td
+                              key={`${item.row_number}-${col}-${cellIdx}`}
+                              className="px-3 py-2.5 text-[#D4E0F0]"
+                            >
+                              {item.fields?.[col] || item.raw_row?.[col] || "—"}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="mt-3 text-xs text-[#6A82A3]">
+                  {lineItems.length} row{lineItems.length !== 1 ? "s" : ""}
                 </div>
               </div>
             ) : null}

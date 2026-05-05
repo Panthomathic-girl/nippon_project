@@ -4,7 +4,7 @@ from fastapi.responses import Response
 from sqlalchemy.orm import Session
 import fitz
 from data_ingestion.schemas import DocumentUploadResponse, DocumentDetailResponse
-from data_ingestion.service import ingest_document, get_document, list_documents, delete_document
+from data_ingestion.service import ingest_document, get_document, list_documents, delete_document, process_document
 from database.session import get_db
 from uuid import UUID
 
@@ -24,6 +24,24 @@ async def upload_document(
     """
     try:
         return await ingest_document(db, file, target_language=target_language)
+    except Exception as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.post("/{document_id}/process", response_model=DocumentUploadResponse)
+async def process_uploaded_document(
+    document_id: UUID,
+    target_language: str = Form(default="English"),
+    db: Session = Depends(get_db),
+):
+    """Process an already-uploaded document (e.g., from email).
+    
+    Triggers the full OCR → Classification → Field Extraction pipeline.
+    """
+    try:
+        return await process_document(db, document_id, target_language=target_language)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 

@@ -15,7 +15,7 @@ PyMuPDF
 pdfplumber
 easyocr
 groq
-google-genai
+openai
 python-dotenv
 loguru
 Pillow

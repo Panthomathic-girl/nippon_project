@@ -20,7 +20,7 @@ class Settings:
 
     # AI API Keys (from .env only)
     GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
-    GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
+    OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
     # Email Ingestion Settings
     EMAIL_HOST = os.getenv("EMAIL_HOST", "imap.gmail.com")
@@ -29,9 +29,9 @@ class Settings:
     EMAIL_POLL_INTERVAL = int(os.getenv("EMAIL_POLL_INTERVAL", "20"))
 
     # Model Names (Centralized — not in .env)
-    GEMINI_VISION_MODEL = "gemini-2.5-pro"
-    GEMINI_TEXT_MODEL = "gemini-2.5-flash"
-    GEMINI_TRANSLATION_MODEL = "gemini-2.5-pro"
+    OPENAI_VISION_MODEL = "gpt-4o"
+    OPENAI_TEXT_MODEL = "gpt-4o-mini"
+    OPENAI_TRANSLATION_MODEL = "gpt-4o"
 
 
 settings = Settings()
