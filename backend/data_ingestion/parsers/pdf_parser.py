@@ -9,6 +9,7 @@ Key improvements over previous version:
 5. Domain glossary integration
 """
 
+import asyncio
 import fitz  # PyMuPDF
 import pdfplumber
 import base64
@@ -145,7 +146,8 @@ class PDFParser(BaseParser):
             all_results = []
             page_dimensions = []
 
-            # Process ALL pages (removed the 5-page limit)
+            # Pre-process all pages first (CPU-bound, fast)
+            page_tasks = []
             for page_num in range(len(doc)):
                 page = doc[page_num]
                 pix = page.get_pixmap(dpi=300)
@@ -162,13 +164,15 @@ class PDFParser(BaseParser):
                 # Smart pre-processing: clean pages pass through untouched
                 processed_bytes = preprocess_image_bytes(raw_image_bytes)
                 print(f"  📄 Page {page_num + 1}: Pre-processing applied.")
-
-                # Step 2: OCR + Structure (in ORIGINAL language — no translation!)
-                page_data = await self._ocr_and_structure(processed_bytes, page_num)
-                if page_data:
-                    all_results.append(page_data)
+                page_tasks.append((processed_bytes, page_num))
 
             doc.close()
+
+            # Process all pages in PARALLEL (major speed improvement for multi-page docs)
+            results = await asyncio.gather(
+                *[self._ocr_and_structure(pb, pn) for pb, pn in page_tasks]
+            )
+            all_results = [r for r in results if r is not None]
 
             if not all_results:
                 return ParsedContent(
@@ -189,7 +193,7 @@ class PDFParser(BaseParser):
             )
 
     async def _ocr_and_structure(
-        self, image_bytes: bytes, page_num: int, is_handwritten: bool = False, max_retries: int = 2
+        self, image_bytes: bytes, page_num: int, is_handwritten: bool = False, max_retries: int = 1
     ) -> dict:
         """
         OCR + Structure extraction in ORIGINAL language.
@@ -215,7 +219,7 @@ class PDFParser(BaseParser):
                     "model": settings.OPENAI_VISION_MODEL,
                     "messages": messages,
                     "temperature": 0.0,
-                    "max_tokens": 16384,
+                    "max_tokens": 4096,
                 }
 
                 if use_json_mode:
@@ -338,7 +342,8 @@ STEP 5 — OUTPUT JSON:
   "document_date": "primary date",
   "delivery_date": "required date",
   "supplier": "SELLER/VENDOR",
-  "buyer": "BUYER/CUSTOMER",
+  "buyer": "BUYER/CUSTOMER (also look for 'Name:' field)",
+  "address": "postal/mailing address (look for 'Address:', 'Adress:', etc.)",
   "total_amount": "grand total / price as shown",
   "notes": "remarks / disclaimers"
 }},
@@ -363,7 +368,8 @@ FINAL RULES:
 2. Provide 'fragments' for EVERY text block including footers.
 3. Confidence: 95-100 crisp digital, 80-90 clean scans, 65-80 noisy, 50-65 poor/handwritten.
 4. line_items: EXACT column headers as keys. ALL rows included.
-5. Supplier/buyer: MUST follow STEP 2 rules."""
+5. Supplier/buyer: MUST follow STEP 2 rules.
+6. LABELS: In additional_fields, use the EXACT heading text from the document as the "label"."""
 
 
     def _merge_page_results(self, results: list, page_dimensions: list[dict]) -> ParsedContent:

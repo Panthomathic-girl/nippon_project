@@ -111,10 +111,32 @@ class ImageParser(BaseParser):
             source_regions = data.get("source_regions") or {"fields": [], "line_items": []}
             detected_language = data.get("detected_language", "und")
 
-            # ── PASS 2: Extract word-level bounding boxes for color mapping ──
-            print("  🎯 Pass 2: Extracting word-level bounding boxes...")
-            word_boxes = await self._extract_word_boxes(processed_bytes, img_width, img_height)
-            print(f"  📍 Extracted {len(word_boxes)} word-level boxes")
+            # ── Derive word boxes from Pass 1 fragments (no extra API call) ──
+            word_boxes = []
+            fragments = source_regions.get("fragments") or []
+            for frag in fragments:
+                frag_text = str(frag.get("text", "")).strip()
+                if not frag_text:
+                    continue
+                try:
+                    fx = float(frag.get("x", 0)) / 1000.0
+                    fy = float(frag.get("y", 0)) / 1000.0
+                    fw = float(frag.get("width", 0)) / 1000.0
+                    fh = float(frag.get("height", 0)) / 1000.0
+                    if fw <= 0.001 or fh <= 0.001:
+                        continue
+                    word_boxes.append({
+                        "page": 1,
+                        "text": frag_text,
+                        "x": round(max(0.0, min(1.0, fx)), 6),
+                        "y": round(max(0.0, min(1.0, fy)), 6),
+                        "width": round(max(0.0, min(1.0, fw)), 6),
+                        "height": round(max(0.0, min(1.0, fh)), 6),
+                        "normalized": True,
+                    })
+                except (TypeError, ValueError):
+                    continue
+            print(f"  📍 Derived {len(word_boxes)} word boxes from Pass 1 fragments")
 
             return ParsedContent(
                 text=text_original,
@@ -155,110 +177,11 @@ class ImageParser(BaseParser):
             )
 
     # ──────────────────────────────────────────────────────────────────
-    # PASS 2: Word-level bounding box extraction
-    # ──────────────────────────────────────────────────────────────────
-
-    async def _extract_word_boxes(self, image_bytes: bytes, img_width: int, img_height: int) -> list:
-        """
-        Second-pass Vision AI call focused ONLY on getting word-level bounding boxes.
-        Returns boxes in the SAME format as PyMuPDF's get_text("words") — normalized [0,1].
-        This gives images the same mapping quality as digital PDFs.
-        """
-        try:
-            image_url = _encode_image_for_openai(image_bytes)
-
-            prompt = """You are a text-detection engine. Your ONLY job is to find every word/text-segment in this image and return its bounding box.
-
-For EVERY visible text element in this image (every word, number, symbol, label), return:
-- "text": the exact characters
-- "x": left edge x-coordinate (0-1000 scale, where 0=left edge, 1000=right edge)  
-- "y": top edge y-coordinate (0-1000 scale, where 0=top edge, 1000=bottom edge)
-- "w": width (0-1000 scale)
-- "h": height (0-1000 scale)
-
-RULES:
-1. Split text into logical segments (individual words or short phrases that appear together)
-2. Be EXHAUSTIVE — include every visible text, number, label, header, footer
-3. Coordinates must be PRECISE — the box should tightly wrap just the text
-4. Process left-to-right, top-to-bottom
-5. Include table cell contents as individual entries
-6. Do NOT skip small text like phone numbers, dates, or codes
-
-Return JSON: {"words": [{"text": "Invoice", "x": 400, "y": 20, "w": 200, "h": 40}, ...]}"""
-
-            response = await self.client.chat.completions.create(
-                model=settings.OPENAI_VISION_MODEL,
-                messages=[{
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}},
-                    ],
-                }],
-                temperature=0.0,
-                max_tokens=16384,
-                response_format={"type": "json_object"},
-            )
-
-            raw = response.choices[0].message.content if response.choices else None
-
-            if not raw:
-                print("  ⚠️ Word-box extraction returned empty response")
-                return []
-
-            data = extract_json_from_response(raw)
-            if not data:
-                print("  ⚠️ Word-box extraction: JSON parse failed")
-                return []
-
-            words_raw = data.get("words", [])
-            if not words_raw:
-                print("  ⚠️ Word-box extraction: no words array in response")
-                return []
-
-            # Convert from 0-1000 scale to normalized 0-1 scale (same as PyMuPDF word_boxes)
-            word_boxes = []
-            for w in words_raw:
-                text = str(w.get("text", "")).strip()
-                if not text:
-                    continue
-                try:
-                    x = float(w.get("x", 0)) / 1000.0
-                    y = float(w.get("y", 0)) / 1000.0
-                    width = float(w.get("w", w.get("width", 0))) / 1000.0
-                    height = float(w.get("h", w.get("height", 0))) / 1000.0
-
-                    # Validate: must be inside the page and have positive dimensions
-                    if width <= 0.001 or height <= 0.001:
-                        continue
-                    if x < 0 or y < 0 or x > 1 or y > 1:
-                        continue
-
-                    word_boxes.append({
-                        "page": 1,
-                        "text": text,
-                        "x": round(max(0, x), 6),
-                        "y": round(max(0, y), 6),
-                        "width": round(min(1.0, width), 6),
-                        "height": round(min(1.0, height), 6),
-                        "normalized": True,
-                    })
-                except (TypeError, ValueError):
-                    continue
-
-            return word_boxes
-
-        except Exception as e:
-            print(f"  ⚠️ Word-box extraction failed: {str(e)}")
-            # Non-fatal — color mapping will fall back to AI-provided regions
-            return []
-
-    # ──────────────────────────────────────────────────────────────────
-    # PASS 1: OCR + Structure extraction
+    # OCR + Structure extraction
     # ──────────────────────────────────────────────────────────────────
 
     async def _ocr_with_retry(
-        self, image_bytes: bytes, mime: str, is_handwritten: bool = False, max_retries: int = 3
+        self, image_bytes: bytes, mime: str, is_handwritten: bool = False, max_retries: int = 1
     ) -> dict:
         """OCR with retry on parse failure. Uses OpenAI Vision API."""
         image_url = _encode_image_for_openai(image_bytes)
@@ -270,11 +193,14 @@ Return JSON: {"words": [{"text": "Invoice", "x": 400, "y": 20, "w": 200, "h": 40
                 # First attempts use JSON response format
                 use_json_mode = attempt < 2
 
+                # Use 'high' detail for noisy/handwritten docs, 'auto' for clean digital (much faster)
+                image_detail = "high" if is_handwritten else "auto"
+
                 messages = [{
                     "role": "user",
                     "content": [
                         {"type": "text", "text": prompt},
-                        {"type": "image_url", "image_url": {"url": image_url, "detail": "high"}},
+                        {"type": "image_url", "image_url": {"url": image_url, "detail": image_detail}},
                     ],
                 }]
 
@@ -282,7 +208,7 @@ Return JSON: {"words": [{"text": "Invoice", "x": 400, "y": 20, "w": 200, "h": 40
                     "model": settings.OPENAI_VISION_MODEL,
                     "messages": messages,
                     "temperature": 0.0,
-                    "max_tokens": 16384,
+                    "max_tokens": 4096,
                 }
 
                 if use_json_mode:
@@ -428,7 +354,8 @@ STEP 5 — OUTPUT JSON:
   "delivery_date": "delivery/shipping/required date if shown",
   "from_department": "the FROM/department/society/budget name (e.g. Exec Miscellaneous)",
   "supplier": "SELLER/VENDOR/PAYEE name from the document",
-  "buyer": "BUYER/CUSTOMER/ISSUING organization",
+  "buyer": "BUYER/CUSTOMER/ISSUING organization or person (also look for 'Name:' field)",
+  "address": "postal/mailing address (look for 'Address:', 'Adress:', etc.)",
   "ship_to": "shipping address if shown",
   "bill_to": "billing address if shown",
   "contact_info": "phone, fax, email of ISSUING party",
@@ -472,6 +399,7 @@ FINAL RULES:
 3. BE EXHAUSTIVE: If a word is on the document, it MUST be in the JSON.
 4. If a signature is present, put the readable name or "[Signature Present]".
 5. line_items: EXACT column headers as keys. ALL rows included.
-6. PRICES: Trace each handwritten digit individually. '6' is NOT '4'. '£' is NOT omitted."""
+6. PRICES: Trace each handwritten digit individually. '6' is NOT '4'. '£' is NOT omitted.
+7. LABELS: In additional_fields, use the EXACT heading text from the document as the "label" (e.g. if the document says "Name:", use "Name" as label, NOT "Buyer")."""
 
 

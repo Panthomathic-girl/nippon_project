@@ -62,6 +62,7 @@ STANDARD_FIELD_DEFS = {
         "payment_method": "Payment Method",
         "payment_terms": "Payment Terms",
         "bank_details": "Bank Details",
+        "address": "Address",
         "notes": "Notes",
     },
     "purchase_order": {
@@ -98,7 +99,7 @@ FIELD_ALIASES = {
     "po_number": ["po_number", "po no", "po number", "purchase_order_number", "purchase order number", "order_no", "order_number"],
     "invoice_number": ["invoice_number", "invoice no", "invoice number", "bill number", "invoice_no"],
     "supplier": ["supplier", "vendor", "seller", "supplier_name", "vendor_name", "from", "issued_by"],
-    "buyer": ["buyer", "customer", "purchaser", "buyer_name", "customer_name", "invoice_to", "issued_to", "bill_to_name"],
+    "buyer": ["buyer", "customer", "purchaser", "buyer_name", "customer_name", "invoice_to", "issued_to", "bill_to_name", "name"],
     "order_date": ["order_date", "po_date", "purchase_order_date"],
     "invoice_date": ["invoice_date", "bill_date"],
     "document_date": ["document_date", "date"],
@@ -122,6 +123,7 @@ FIELD_ALIASES = {
     "contact_info": ["contact_info", "contact", "phone", "fax", "email"],
     "buyer_contact": ["buyer_contact", "customer_contact"],
     "person_in_charge": ["person_in_charge", "authorized_person", "signatory", "approved_by", "prepared_by"],
+    "address": ["address", "adress", "addr", "mailing_address", "postal_address", "company_address"],
 }
 
 
@@ -737,12 +739,13 @@ FOOTER & SIGNATURES:
 Rules:
 1. {value_instruction}
 2. {company_instruction}
-3. Standard keys use: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, payment_terms, total_amount, subtotal, tax_rate, tax_amount, payment_method, bank_details, notes, document_number, document_date, document_title, from_department, contact_info, buyer_contact, person_in_charge.
-4. Product names/codes: Extract EXACTLY as written. Do NOT transliterate or translate.
-5. line_items: Extract EVERY row from the table. Use the EXACT column headers from the document as keys in both "fields" and "raw_row". Do NOT rename column headers. Count the rows and make sure ALL rows are included.
-6. Numbers: Preserve exact formatting — "£60,000" stays as "£60,000".
-7. The "summary" field should be written in {target_language}.
-8. Report TRUE confidence (50-100) based on OCR quality and field identification certainty.
+3. Standard keys use: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, payment_terms, total_amount, subtotal, tax_rate, tax_amount, payment_method, bank_details, notes, document_number, document_date, document_title, from_department, contact_info, buyer_contact, person_in_charge, address.
+4. LABELS: For the "label" field, use the EXACT heading text from the source document. For example, if the document says "Name:", use "Name" as the label (NOT "Buyer"). If the document says "Adress:", use "Adress" as the label. Always preserve the original document heading.
+5. Product names/codes: Extract EXACTLY as written. Do NOT transliterate or translate.
+6. line_items: Extract EVERY row from the table. Use the EXACT column headers from the document as keys in both "fields" and "raw_row". Do NOT rename column headers. Count the rows and make sure ALL rows are included.
+7. Numbers: Preserve exact formatting — "£60,000" stays as "£60,000".
+8. The "summary" field should be written in {target_language}.
+9. Report TRUE confidence (50-100) based on OCR quality and field identification certainty.
 9. RETURN ONLY VALID JSON.
 {glossary_section}
 
@@ -872,10 +875,14 @@ def _sanitize_ai_normalized_fields(
         if _is_empty(value):
             continue
 
+        # Preserve the original document heading label when available
+        ai_label = str(field.get("label", "")).strip()
+        display_label = ai_label if ai_label else valid_keys[standard_key]
+
         sanitized.append(
             _build_field_object(
                 standard_key,
-                valid_keys[standard_key],
+                display_label,
                 value,
                 int(field.get("confidence") or confidence),
                 field.get("source", "ai_schema"),
@@ -1128,7 +1135,40 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
         base_confidence,
     )
 
-    ai_payload = await _ai_extract_fields(parsed_dict, category, file_type, target_language=target_language)
+    # Process additional_fields from OCR (e.g., signatures, authorisation labels)
+    # These are extracted by Vision AI but stored separately from header_fields
+    ocr_additional = extracted_json.get("additional_fields") or []
+    for af in ocr_additional:
+        if not isinstance(af, dict):
+            continue
+        af_key = str(af.get("key", "")).strip()
+        af_label = str(af.get("label", "")).strip()
+        af_value = af.get("value")
+        if not af_key or _is_empty(af_value):
+            continue
+        slug_key = _slugify_key(af_key)
+        if slug_key in IGNORED_KEYS or slug_key in consumed_dynamic_keys:
+            continue
+        dynamic_fields.append(
+            _build_field_object(
+                slug_key,
+                af_label or _labelize(slug_key),
+                af_value,
+                max(base_confidence - 5, 1),
+                "vision_additional",
+                is_dynamic=True,
+                source_key=af_key,
+            )
+        )
+        consumed_dynamic_keys.add(slug_key)
+
+    # Skip AI field extraction when OCR already provided good structured data
+    # This saves ~30s by avoiding a redundant LLM call
+    if base_confidence >= 85 and len(normalized_fields) >= 3:
+        print(f"  ⚡ Skipping AI field extraction (OCR confidence {base_confidence}%, {len(normalized_fields)} fields already extracted)")
+        ai_payload = {}
+    else:
+        ai_payload = await _ai_extract_fields(parsed_dict, category, file_type, target_language=target_language)
     ai_normalized = _sanitize_ai_normalized_fields(
         [field for field in ai_payload.get("normalized_fields", []) if isinstance(field, dict)],
         category,
