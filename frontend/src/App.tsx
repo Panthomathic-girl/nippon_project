@@ -198,38 +198,45 @@ export default function App() {
         style={{ marginLeft: sidebarOpen ? 260 : 0 }}
       >
         <div className="mx-auto max-w-[1440px]">
-          <header className="mb-8 flex flex-col gap-4 rounded-[28px] border border-[#23324B] bg-[#121B2A]/90 px-6 py-4 shadow-panel lg:flex-row lg:items-center lg:justify-between">
+          {/* ── Header ────────────────────────────────────────── */}
+          <header className="mb-8 flex flex-col gap-4 glass rounded-2xl px-6 py-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex items-center gap-3">
-              <div className="rounded-xl border border-[#2D3D59] bg-[#1B2638] p-2.5">
-                <FileUp className="h-5 w-5 text-[#8BA5CC]" />
+              <div className="rounded-xl bg-accent/10 p-2.5">
+                <FileUp className="h-5 w-5 text-accent" />
               </div>
-              <div className="text-2xl font-semibold text-ink">AI Document Processing</div>
+              <div>
+                <div className="text-xl font-bold text-ink tracking-tight">AI Document Processing</div>
+                <div className="text-[11px] font-medium text-mist/40">Powered by NexFlow AI Engine</div>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex items-center gap-2 rounded-full border border-[#234C46] bg-[#14342F] px-4 py-2 text-sm text-[#69D5B8]">
-                <ShieldCheck className="h-4 w-4" />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center gap-2 rounded-xl bg-mint/10 px-3.5 py-2 text-xs font-semibold text-mint">
+                <ShieldCheck className="h-3.5 w-3.5" />
                 All Systems Operational
               </div>
-              <button className="rounded-2xl border border-[#2D3D59] px-4 py-3 text-sm text-ink">Export Report</button>
-              <button className="rounded-2xl bg-gradient-to-r from-[#5A9BFF] to-[#62D3C0] px-5 py-3 text-sm font-semibold text-white">
+              <button className="rounded-xl border border-white/[0.06] bg-white/[0.03] px-4 py-2.5 text-sm font-medium text-ink transition-all hover:bg-white/[0.06]">
+                Export Report
+              </button>
+              <button className="rounded-xl bg-gradient-to-r from-accent to-mint px-5 py-2.5 text-sm font-semibold text-white shadow-glow transition-all hover:brightness-110">
                 Process Document
               </button>
             </div>
           </header>
 
-          <section className="rounded-[32px] border border-[#23324B] bg-[#121B2A]/70 p-8 shadow-panel">
+          {/* ── Main Section ─────────────────────────────────── */}
+          <section className="glass rounded-3xl p-8">
             <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div>
-                <h1 className="text-[2rem] font-semibold text-ink">Document Processing</h1>
-                <p className="mt-2 text-lg text-mist">
+                <h1 className="text-2xl font-bold text-ink tracking-tight">Document Processing</h1>
+                <p className="mt-1.5 text-sm text-mist/60">
                   Upload documents, use camera capture, or drag & drop. Documents are auto-translated to your preferred language.
                 </p>
               </div>
-              <div className="flex items-center gap-3 text-sm">
-                <span className="rounded-full border border-[#5D4D1C] bg-[#3B2E11] px-4 py-2 text-[#F4B043]">
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="rounded-lg bg-amber/10 px-3 py-1.5 font-semibold text-amber">
                   {stats.pending} pending
                 </span>
-                <span className="rounded-full border border-[#234C46] bg-[#14342F] px-4 py-2 text-[#69D5B8]">
+                <span className="rounded-lg bg-mint/10 px-3 py-1.5 font-semibold text-mint">
                   {stats.done} done
                 </span>
               </div>
@@ -237,7 +244,7 @@ export default function App() {
 
             <UploadDropzone onFilesSelected={handleFilesSelected} />
 
-            <div className="mt-8 space-y-4">
+            <div className="mt-6 space-y-3">
               {pendingUploads.map((item) => (
                 <PendingDocumentRow
                   key={item.id}
@@ -250,9 +257,9 @@ export default function App() {
               ))}
 
               {loading ? (
-                <div className="flex items-center gap-3 rounded-[24px] border border-[#24334A] bg-[#182233]/90 p-6 text-mist">
-                  <LoaderCircle className="h-5 w-5 animate-spin" />
-                  Loading uploaded documents…
+                <div className="flex items-center gap-3 glass-card rounded-2xl p-6 text-mist/60">
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                  <span className="text-sm font-medium">Loading uploaded documents…</span>
                 </div>
               ) : (
                 documents
@@ -282,25 +289,28 @@ export default function App() {
             </div>
           </section>
 
+          {/* ── Refreshing indicator ─────────────────────────── */}
           {refreshing ? (
-            <div className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 rounded-full border border-[#2D3D59] bg-[#121B2A]/90 px-4 py-2 text-sm text-[#9EB3D1]">
+            <div className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 glass rounded-xl px-4 py-2 text-xs font-medium text-mist/50">
               Refreshing document list…
             </div>
           ) : null}
 
+          {/* ── Toast ────────────────────────────────────────── */}
           {toast ? (
-            <div className="fixed bottom-6 right-6 rounded-2xl border border-[#2D3D59] bg-[#182233] px-4 py-3 text-sm text-ink shadow-panel">
-              <div className="flex items-center gap-3">
-                <CheckCircle2 className="h-4 w-4 text-[#69D5B8]" />
+            <div className="fixed bottom-6 right-6 animate-slide-up glass rounded-xl px-4 py-3 text-sm font-medium text-ink shadow-panel">
+              <div className="flex items-center gap-2.5">
+                <CheckCircle2 className="h-4 w-4 text-mint" />
                 <span>{toast}</span>
               </div>
             </div>
           ) : null}
 
-          <div className="fixed bottom-24 right-6 hidden rounded-2xl border border-[#2D3D59] bg-[#182233] px-4 py-3 text-sm text-ink shadow-panel lg:block">
-            <div className="flex items-center gap-3">
-              <Sparkles className="h-4 w-4 text-[#69D5B8]" />
-              <span>{pendingUploads.length ? `${pendingUploads.length} file(s) uploaded — select document type and click Process` : "Ready for document intake"}</span>
+          {/* ── Status badge ─────────────────────────────────── */}
+          <div className="fixed bottom-20 right-6 hidden glass rounded-xl px-4 py-3 text-sm font-medium text-ink lg:block">
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="h-3.5 w-3.5 text-mint" />
+              <span className="text-xs text-mist/50">{pendingUploads.length ? `${pendingUploads.length} file(s) uploaded — select document type and click Process` : "Ready for document intake"}</span>
             </div>
           </div>
 
@@ -314,5 +324,3 @@ export default function App() {
     </div>
   );
 }
-
-

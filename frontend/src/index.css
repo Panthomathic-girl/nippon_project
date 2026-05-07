@@ -3,12 +3,11 @@
 @tailwind utilities;
 
 :root {
-  color: #e8eef9;
-  background:
-    radial-gradient(circle at top right, rgba(90, 166, 255, 0.14), transparent 28%),
-    radial-gradient(circle at left center, rgba(87, 208, 177, 0.08), transparent 24%),
-    #0e1726;
-  font-family: "Satoshi", "Segoe UI", sans-serif;
+  color: #E8EEF9;
+  background: #070D1A;
+  font-family: "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 * {
@@ -18,30 +17,103 @@
 html,
 body,
 #root {
-  min-height: 100%;
+  min-height: 100vh;
 }
 
 body {
   margin: 0;
-  color: #e8eef9;
-  background-color: #0e1726;
-  background-image: linear-gradient(rgba(98, 121, 170, 0.08) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(98, 121, 170, 0.08) 1px, transparent 1px);
-  background-size: 52px 52px;
+  color: #E8EEF9;
+  background-color: #070D1A;
+  background-image:
+    radial-gradient(ellipse at 20% 0%, rgba(108, 142, 255, 0.08) 0%, transparent 50%),
+    radial-gradient(ellipse at 80% 100%, rgba(52, 211, 153, 0.05) 0%, transparent 50%);
 }
 
+/* Glassmorphism utility */
+.glass {
+  background: rgba(17, 24, 39, 0.7);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(100, 140, 200, 0.10);
+}
+
+.glass-card {
+  background: rgba(17, 24, 39, 0.55);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(100, 140, 200, 0.08);
+  transition: all 0.2s ease;
+}
+
+.glass-card:hover {
+  border-color: rgba(108, 142, 255, 0.18);
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.2);
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 140, 200, 0.18);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 140, 200, 0.30);
+}
+
+/* Buttons & inputs */
 button,
 input,
 select {
   font: inherit;
 }
 
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+/* Gradient text utility */
+.gradient-text {
+  background: linear-gradient(135deg, #6C8EFF 0%, #34D399 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
 }
 
-::-webkit-scrollbar-thumb {
-  background: rgba(122, 160, 221, 0.24);
-  border-radius: 999px;
+/* Gradient border effect */
+.gradient-border {
+  position: relative;
+}
+
+.gradient-border::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, rgba(108, 142, 255, 0.3), rgba(52, 211, 153, 0.2));
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* Status dot animation */
+@keyframes statusPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+.status-dot {
+  animation: statusPulse 2s ease-in-out infinite;
+}
+
+/* Selection */
+::selection {
+  background: rgba(108, 142, 255, 0.3);
+  color: #E8EEF9;
 }

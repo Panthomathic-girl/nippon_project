@@ -21,9 +21,9 @@ export function formatCategory(category: string): string {
 }
 
 export function confidenceTone(score: number): string {
-  if (score >= 90) return "text-[#69D5B8]";
-  if (score >= 70) return "text-[#F4B043]";
-  return "text-[#FF6B6B]";
+  if (score >= 90) return "text-mint";
+  if (score >= 70) return "text-amber";
+  return "text-danger";
 }
 
 export function downloadFile(filename: string, content: string, mimeType: string) {
@@ -39,31 +39,39 @@ export function downloadFile(filename: string, content: string, mimeType: string
 
 export function toCsv(document: DocumentRecord): string {
   const rows: string[][] = [];
-  
+
   // Header section
   rows.push(["Original Filename", document.original_filename]);
   rows.push(["Category", document.category]);
   rows.push(["Confidence", `${document.raw_content?.confidence_score ?? 0}%`]);
   rows.push([]);
 
-  const regions = document.raw_content?.color_regions;
-  if (regions) {
-    // Header fields
-    rows.push(["Field", "Value (Translated)", "Value (Original)", "Confidence"]);
-    regions.header_regions.forEach((hr) => {
-      rows.push([hr.label, hr.value, hr.value_original, `${hr.confidence}%`]);
+  // Extracted fields
+  const allFields = [
+    ...(document.raw_content?.normalized_fields ?? []),
+    ...(document.raw_content?.dynamic_fields ?? []),
+  ];
+  if (allFields.length > 0) {
+    rows.push(["Field", "Value", "Confidence"]);
+    allFields.forEach((f) => {
+      rows.push([f.label || f.key, f.value || "", `${f.confidence}%`]);
     });
     rows.push([]);
-
-    // Table
-    if (regions.table_columns.length > 0) {
-      const header = regions.table_columns.map((c) => c.label);
-      rows.push(header);
-      regions.table_rows.forEach((row) => {
-        rows.push(row.cells.map((c) => c.value));
-      });
-    }
   }
 
-  return rows.map((r) => r.map((c) => `"${c}"`).join(",")).join("\n");
+  // Line items table
+  const lineItems = document.raw_content?.line_items ?? [];
+  if (lineItems.length > 0) {
+    const colKeys = new Set<string>();
+    lineItems.forEach((item) => {
+      Object.keys(item.fields || {}).forEach((k) => colKeys.add(k));
+    });
+    const columns = Array.from(colKeys);
+    rows.push(columns.map((c) => c.replace(/_/g, " ")));
+    lineItems.forEach((item) => {
+      rows.push(columns.map((col) => item.fields?.[col] || item.raw_row?.[col] || ""));
+    });
+  }
+
+  return rows.map((r) => r.map((c) => `"${(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
 }

@@ -77,44 +77,45 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
   };
 
   const totalFields = allFields.length + lineItems.length;
+  const confidenceScore = document.raw_content?.confidence_score ?? 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#07101C]/78 backdrop-blur-sm">
-      <div className="flex h-full flex-col bg-[#121B2A]">
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm animate-fade-in">
+      <div className="flex h-full flex-col bg-surface">
         {/* ── Top bar ────────────────────────────────────────────── */}
-        <div className="flex items-center justify-between border-b border-[#25344C] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-white/[0.06] px-6 py-4 bg-panel/80 backdrop-blur-md">
           <div>
-            <div className="text-2xl font-semibold text-ink">{document.original_filename}</div>
-            <div className="text-sm text-mist">
+            <div className="text-lg font-semibold text-ink">{document.original_filename}</div>
+            <div className="text-xs font-medium text-mist/50">
               {totalFields.toLocaleString()} fields extracted
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={handleCopyJson}
-              className="inline-flex items-center gap-2 rounded-2xl border border-[#2D3D59] px-4 py-3 text-sm text-ink"
+              className="inline-flex items-center gap-2 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5 text-sm font-medium text-ink transition-all hover:bg-white/[0.06]"
             >
-              <Copy className="h-4 w-4" />
-              Copy as JSON
+              <Copy className="h-3.5 w-3.5" />
+              Copy JSON
             </button>
             <button
               type="button"
               onClick={handleDownloadCsv}
-              className="inline-flex items-center gap-2 rounded-2xl border border-[#2D3D59] px-4 py-3 text-sm text-ink"
+              className="inline-flex items-center gap-2 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3.5 py-2.5 text-sm font-medium text-ink transition-all hover:bg-white/[0.06]"
             >
-              <Download className="h-4 w-4" />
-              Download CSV
+              <Download className="h-3.5 w-3.5" />
+              CSV
             </button>
             <button
               type="button"
               onClick={() => setToast("Routed to ERP queue")}
-              className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#5A9BFF] to-[#62D3C0] px-5 py-3 text-sm font-semibold text-white"
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-accent to-mint px-4 py-2.5 text-sm font-semibold text-white shadow-glow transition-all hover:brightness-110"
             >
-              <Send className="h-4 w-4" />
-              Confirm & Route to ERP
+              <Send className="h-3.5 w-3.5" />
+              Confirm & Route
             </button>
-            <button type="button" onClick={onClose} className="text-[#8BA0C0]">
+            <button type="button" onClick={onClose} className="ml-1 rounded-lg p-2 text-mist/40 transition-colors hover:text-ink hover:bg-white/[0.04]">
               <X className="h-5 w-5" />
             </button>
           </div>
@@ -124,7 +125,7 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
         <div className="grid min-h-0 flex-1 grid-cols-1 xl:grid-cols-[1.55fr_1fr]">
           {/* Left panel — Original Document */}
           <div className="min-h-0 overflow-auto p-6">
-            <div className="mb-3 text-xs font-semibold uppercase tracking-[0.16em] text-[#8BA0C0]">
+            <div className="mb-3 text-[10px] font-bold uppercase tracking-[0.2em] text-mist/40">
               Original Document
             </div>
             <DocumentViewer
@@ -134,20 +135,20 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
           </div>
 
           {/* Right panel — Extracted Data */}
-          <div className="min-h-0 overflow-auto border-l border-[#25344C] bg-[#141E2D] p-5">
+          <div className="min-h-0 overflow-auto border-l border-white/[0.06] bg-panel/40 p-5">
             {/* Confidence bar */}
-            <div className="mb-5 flex items-center gap-3 text-lg">
-              <span className="text-mist">Overall:</span>
-              <span className={confidenceTone(document.raw_content?.confidence_score ?? 0)}>
-                {document.raw_content?.confidence_score ?? 0}%
+            <div className="mb-5 flex items-center gap-3">
+              <span className="text-sm font-medium text-mist/60">Overall:</span>
+              <span className={`text-lg font-bold ${confidenceTone(confidenceScore)}`}>
+                {confidenceScore}%
               </span>
-              <div className="h-3 flex-1 rounded-full bg-[#223149]">
+              <div className="h-2 flex-1 rounded-full bg-white/[0.04] overflow-hidden">
                 <div
-                  className="h-3 rounded-full bg-gradient-to-r from-[#5488FF] to-[#62D3C0]"
-                  style={{ width: `${document.raw_content?.confidence_score ?? 0}%` }}
+                  className="h-2 rounded-full bg-gradient-to-r from-accent to-mint transition-all duration-700"
+                  style={{ width: `${confidenceScore}%` }}
                 />
               </div>
-              <span className="rounded-full bg-[#1C453F] px-3 py-1 text-sm text-[#69D5B8]">
+              <span className="rounded-lg bg-mint/10 px-2.5 py-1 text-xs font-semibold text-mint">
                 {formatCategory(document.category)}
               </span>
             </div>
@@ -155,23 +156,24 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
             {/* ── EXTRACTED FIELDS ──────────────────────────── */}
             {allFields.length > 0 ? (
               <div className="mb-6 space-y-2">
-                <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
+                <div className="mb-3 text-[10px] font-bold uppercase tracking-[0.2em] text-mist/40">
                   Extracted Fields
                 </div>
-                {allFields.map((field) => (
+                {allFields.map((field, idx) => (
                   <div
-                    key={field.key}
-                    className="rounded-2xl border border-[#25344C] bg-[#182233]/80 px-4 py-3"
+                    key={`${field.key}-${idx}`}
+                    className="glass-card animate-slide-up rounded-xl px-4 py-3"
+                    style={{ animationDelay: `${idx * 30}ms` }}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8BA0C0]">
+                      <span className="text-[10px] font-bold uppercase tracking-[0.15em] text-mist/50">
                         {field.label}
                       </span>
-                      <span className="text-xs font-semibold text-[#74D6BA]">
+                      <span className="text-[11px] font-semibold text-mint/80">
                         {field.confidence}%
                       </span>
                     </div>
-                    <div className="mt-1 text-base font-semibold text-ink">
+                    <div className="mt-1 text-sm font-semibold text-ink">
                       {field.value || "Not detected"}
                     </div>
                   </div>
@@ -181,8 +183,8 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
 
             {/* ── LINE ITEMS TABLE ──────────────────────────── */}
             {lineItems.length > 0 && columnKeys.length > 0 ? (
-              <div className="rounded-[20px] border border-[#25344C] bg-[#182233]/70 p-4">
-                <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
+              <div className="glass-card rounded-2xl p-4">
+                <div className="mb-3 text-[10px] font-bold uppercase tracking-[0.2em] text-mist/40">
                   Line Items
                 </div>
                 <div className="overflow-x-auto">
@@ -192,9 +194,9 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
                         {columnKeys.map((col) => (
                           <th
                             key={`h-${col}`}
-                            className="border-b border-[#2B3E58] px-3 py-2.5 text-left"
+                            className="border-b border-white/[0.06] px-3 py-2.5 text-left"
                           >
-                            <span className="text-[11px] font-bold uppercase tracking-wider text-[#A0B6D3]">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-mist/40">
                               {col.replace(/_/g, " ")}
                             </span>
                           </th>
@@ -205,12 +207,12 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
                       {lineItems.map((item, rowIdx) => (
                         <tr
                           key={`row-${item.row_number}-${rowIdx}`}
-                          className="border-b border-[#1E2D42] transition hover:bg-[#1B2940]"
+                          className="border-b border-white/[0.03] transition-colors hover:bg-white/[0.02]"
                         >
                           {columnKeys.map((col, cellIdx) => (
                             <td
                               key={`${item.row_number}-${col}-${cellIdx}`}
-                              className="px-3 py-2.5 text-[#D4E0F0]"
+                              className="px-3 py-2.5 text-sm text-ink/80"
                             >
                               {item.fields?.[col] || item.raw_row?.[col] || "—"}
                             </td>
@@ -220,7 +222,7 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
                     </tbody>
                   </table>
                 </div>
-                <div className="mt-3 text-xs text-[#6A82A3]">
+                <div className="mt-3 text-[11px] font-medium text-mist/30">
                   {lineItems.length} row{lineItems.length !== 1 ? "s" : ""}
                 </div>
               </div>
@@ -228,11 +230,11 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
 
             {/* ── SUMMARY SECTION ──────────────────────────── */}
             {document.raw_content?.summary ? (
-              <div className="mt-6 rounded-[20px] border border-[#25344C] bg-[#182233]/70 p-5">
-                <div className="mb-3 text-xs font-semibold uppercase tracking-[0.14em] text-[#8BA0C0]">
+              <div className="mt-5 glass-card rounded-2xl p-5">
+                <div className="mb-3 text-[10px] font-bold uppercase tracking-[0.2em] text-mist/40">
                   Document Summary
                 </div>
-                <p className="text-sm leading-relaxed text-[#D4E0F0]">
+                <p className="text-sm leading-relaxed text-ink/70">
                   {document.raw_content.summary}
                 </p>
               </div>
@@ -242,7 +244,7 @@ export function ResultsDrawer({ document, onClose, onRefresh }: ResultsDrawerPro
 
         {/* Toast */}
         {toast ? (
-          <div className="fixed bottom-6 right-6 rounded-2xl border border-[#2D3D59] bg-[#182233] px-4 py-3 text-sm text-ink shadow-panel">
+          <div className="fixed bottom-6 right-6 animate-slide-up glass rounded-xl px-4 py-3 text-sm font-medium text-ink shadow-panel">
             {toast}
           </div>
         ) : null}

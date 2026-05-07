@@ -53,9 +53,9 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
         onClick={onToggle}
         className={`
           fixed top-5 z-[60] flex h-10 w-10 items-center justify-center
-          rounded-xl border border-[#2D3D59] bg-[#1A2434] text-[#8BA5CC]
-          shadow-panel transition-all duration-300 ease-in-out
-          hover:bg-[#243044] hover:text-ink
+          rounded-xl border border-white/[0.06] bg-panel/90 text-mist
+          backdrop-blur-md shadow-card transition-all duration-300 ease-in-out
+          hover:bg-panel2 hover:text-ink hover:shadow-glow
           ${isOpen ? "left-[270px]" : "left-4"}
         `}
         aria-label={isOpen ? "Close sidebar" : "Open sidebar"}
@@ -63,66 +63,60 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
         {isOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
       </button>
 
-      {/* Sidebar panel — always fixed, slides in/out */}
+      {/* Sidebar panel */}
       <aside
         id="sidebar"
         className={`
           fixed left-0 top-0 z-50 flex h-full w-[260px] flex-col
-          border-r border-[#23324B] bg-[#0F1823]
+          border-r border-white/[0.06] bg-[#0A1021]/95 backdrop-blur-xl
           transition-transform duration-300 ease-in-out
           ${isOpen ? "translate-x-0" : "-translate-x-full"}
         `}
       >
         {/* Brand */}
         <div className="px-6 pb-2 pt-6">
-          <h2 className="text-xl font-bold">
+          <h2 className="text-xl font-bold tracking-tight">
             <span className="text-ink">NexFlow</span>{" "}
-            <span className="bg-gradient-to-r from-[#5AA6FF] to-[#57D0B1] bg-clip-text text-transparent">
-              AI
-            </span>
+            <span className="gradient-text font-extrabold">AI</span>
           </h2>
-          <p className="mt-0.5 text-xs text-mist">Supply Chain Automation</p>
-          <div className="mt-2 flex items-center gap-2 text-xs text-mist">
-            <span className="inline-block h-2 w-2 rounded-full bg-[#5AA6FF]" />
+          <p className="mt-1 text-xs font-medium text-mist/70">Supply Chain Automation</p>
+          <div className="mt-3 flex items-center gap-2 text-xs text-mist/60">
+            <span className="status-dot inline-block h-2 w-2 rounded-full bg-accent" />
             Nippon Paint — POC Instance
           </div>
         </div>
 
         {/* Divider */}
-        <div className="mx-4 my-3 h-px bg-[#23324B]" />
+        <div className="mx-5 my-4 h-px bg-gradient-to-r from-transparent via-white/[0.06] to-transparent" />
 
         {/* Navigation */}
         <nav className="flex-1 overflow-y-auto px-3">
           {NAV_ITEMS.map((group) => (
-            <div key={group.category} className="mb-4">
-              <p className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-widest text-[#5A6B82]">
+            <div key={group.category} className="mb-5">
+              <p className="mb-2.5 px-3 text-[10px] font-bold uppercase tracking-[0.2em] text-mist/40">
                 {group.category}
               </p>
-              <ul className="space-y-0.5">
+              <ul className="space-y-1">
                 {group.items.map((item) => {
                   const Icon = item.icon;
                   return (
                     <li key={item.label}>
                       <button
-                        className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-200 ${
+                        className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-medium transition-all duration-200 ${
                           item.active
-                            ? "bg-[#1A2D44] text-ink shadow-sm"
-                            : "text-[#8BA5CC] hover:bg-[#151E2D] hover:text-ink"
+                            ? "bg-accent/10 text-ink shadow-sm border border-accent/10"
+                            : "text-mist/70 hover:bg-white/[0.03] hover:text-ink border border-transparent"
                         }`}
                       >
                         <Icon
                           className={`h-[18px] w-[18px] shrink-0 ${
-                            item.active ? "text-[#5AA6FF]" : "text-[#5A6B82] group-hover:text-[#8BA5CC]"
+                            item.active ? "text-accent" : "text-mist/40 group-hover:text-mist/70"
                           }`}
                         />
                         <span className="flex-1 text-left">{item.label}</span>
                         {item.badge !== null && (
                           <span
-                            className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-bold ${
-                              item.active
-                                ? "bg-[#E85D3A] text-white"
-                                : "bg-[#E85D3A]/90 text-white"
-                            }`}
+                            className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[10px] font-bold bg-danger/90 text-white"
                           >
                             {item.badge}
                           </span>
@@ -137,19 +131,19 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
         </nav>
 
         {/* Bottom status */}
-        <div className="border-t border-[#23324B] px-5 py-4">
-          <div className="flex items-center gap-2 text-xs text-mist">
-            <span className="inline-block h-2 w-2 rounded-full bg-[#57D0B1]" />
+        <div className="border-t border-white/[0.06] px-5 py-4">
+          <div className="flex items-center gap-2 text-xs text-mist/60">
+            <span className="status-dot inline-block h-2 w-2 rounded-full bg-mint" />
             AI Processing Engine — Active
           </div>
           {/* Progress bar */}
-          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#1A2434]">
+          <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-white/[0.04]">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#5AA6FF] to-[#57D0B1]"
+              className="h-full rounded-full bg-gradient-to-r from-accent to-mint transition-all duration-1000"
               style={{ width: "72%" }}
             />
           </div>
-          <p className="mt-1.5 text-[11px] text-[#5A6B82]">
+          <p className="mt-2 text-[10px] font-medium text-mist/40">
             China Ops · 1,247 docs processed today
           </p>
         </div>
