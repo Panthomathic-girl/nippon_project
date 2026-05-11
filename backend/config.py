@@ -15,8 +15,9 @@ class Settings:
     ALLOWED_EXTENSIONS = ["pdf", "xlsx", "xls", "docx", "xml", "csv", "jpg", "jpeg", "png", "tiff"]
 
     # Database
+    DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://nippon_db_user:MTuWlYhHuvKz@144.24.131.42:5432/nippon_db")
     # DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://postgres:w4Eu2*E7Oluc@144.24.131.42:5432/nippon_db")
-    DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://shalini@localhost:5432/nippon_ai")
+    # DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg2://shalini@localhost:5432/nippon_ai")
 
     # AI API Keys (from .env only)
     GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
@@ -26,7 +27,7 @@ class Settings:
     EMAIL_HOST = os.getenv("EMAIL_HOST", "imap.gmail.com")
     EMAIL_USER = os.getenv("EMAIL_USER", "")
     EMAIL_PASSWORD = os.getenv("EMAIL_PASSWORD", "")
-    EMAIL_POLL_INTERVAL = int(os.getenv("EMAIL_POLL_INTERVAL", "20"))
+    EMAIL_POLL_INTERVAL = int(os.getenv("EMAIL_POLL_INTERVAL", "120"))  # 2 minutes default
 
     # Model Names (Centralized — not in .env)
     OPENAI_VISION_MODEL = "gpt-4o"

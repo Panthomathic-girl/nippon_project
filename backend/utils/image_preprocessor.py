@@ -117,15 +117,20 @@ def preprocess_image_bytes(image_bytes: bytes, dpi: int = 300) -> bytes:
     # Step 3: Denoise with median filter (removes speckle noise without blurring text)
     img = img.filter(ImageFilter.MedianFilter(size=3))
 
-    # Step 4: Contrast enhancement (balanced for OCR)
-    img = ImageEnhance.Contrast(img).enhance(1.6)
+    # Step 4: Higher contrast for handwritten docs (makes strokes stand out)
+    img = ImageEnhance.Contrast(img).enhance(1.8)
 
-    # Step 5: Advanced Sharpening (Unsharp Mask)
-    # Keeps characters crisp for mapping without the 'bloating' of a MinFilter
-    img = img.filter(ImageFilter.UnsharpMask(radius=1.5, percent=200, threshold=2))
+    # Step 5: Stronger Unsharp Mask for stroke clarity
+    # Higher percent + lower threshold = sharper character edges for k/ℓ/g/8
+    img = img.filter(ImageFilter.UnsharpMask(radius=2.0, percent=250, threshold=1))
 
-    # Step 6: Color enhancement to make text stand out
-    img = ImageEnhance.Color(img).enhance(0.5)  # Reduce color noise while keeping structure
+    # Step 6: Aggressive color reduction to make text strokes stand out
+    img = ImageEnhance.Color(img).enhance(0.3)
+
+    # Step 7: Stroke enhancement — autocontrast makes faint pencil strokes much darker
+    gray = img.convert("L")
+    gray = ImageOps.autocontrast(gray, cutoff=1)
+    img = gray.convert("RGB")
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)

@@ -193,8 +193,9 @@ class ImageParser(BaseParser):
                 # First attempts use JSON response format
                 use_json_mode = attempt < 2
 
-                # Use 'high' detail for noisy/handwritten docs, 'auto' for clean digital (much faster)
-                image_detail = "high" if is_handwritten else "auto"
+                # ALWAYS use 'high' detail to ensure Kanji/CJK strokes are fully readable.
+                # 'auto' may compress Japanese characters, causing missed fields.
+                image_detail = "high"
 
                 messages = [{
                     "role": "user",
@@ -208,7 +209,7 @@ class ImageParser(BaseParser):
                     "model": settings.OPENAI_VISION_MODEL,
                     "messages": messages,
                     "temperature": 0.0,
-                    "max_tokens": 4096,
+                    "max_tokens": 8192,
                 }
 
                 if use_json_mode:
@@ -259,11 +260,24 @@ class ImageParser(BaseParser):
             handwritten_note = """
 ⚠️ THIS IS A SCANNED/PHOTOGRAPHED DOCUMENT — Apply these MANDATORY rules:
 - This document contains HANDWRITTEN text mixed with printed text.
-- For EVERY digit, carefully trace each stroke:
+- For EVERY digit AND letter, carefully trace each stroke:
   • '6' has a curved loop at the bottom — do NOT misread as '4' (which has a sharp angle)
   • '0' is round — do NOT misread as '6' or '8'
   • '1' is a single stroke — do NOT misread as '7' (which has a horizontal bar)
   • '£' is a pound symbol — do NOT misread as 'f' or 'E'
+
+⚠️ CRITICAL UNIT/LETTER CONFUSION (EXTREMELY COMMON IN HANDWRITTEN JAPANESE DOCS):
+  • Lowercase 'g' (grams) — has a closed loop at top connected to a curved tail below.
+    DO NOT read 'g' as the digit '8'. '8' has TWO stacked closed circles. 'g' has ONE loop with a downward tail.
+    Example: '800g' must be read as '800g' — NOT as '8008' or '8OOg'.
+  • Lowercase 'k' (kilo / unit abbreviation) — has a vertical stroke with two diagonal branches.
+    DO NOT read 'k' as uppercase 'L'. 'L' has only a horizontal bottom bar; 'k' has two diagonal strokes.
+    Example: '16k' must be read as '16k' — NOT as '16L' or '16l'.
+  • Lowercase 'ℓ' or script 'l' (litre symbol) — a cursive lowercase L. This IS a unit (liter), keep it as 'ℓ' or 'L'.
+    Example: '4ℓ' stays as '4ℓ'.
+  • RULE: When a letter immediately follows a number with no space (e.g. '800g', '16k', '4.4k', '4ℓ'), it is ALWAYS a UNIT, never another digit.
+    Read the number part and the unit part separately. Never merge a trailing unit letter into the number.
+
 - For PRICES: Read the EXACT digits. If you see '£60,000', it is '£60,000', NOT '£40,000' or '£140,000'.
 - OVERLAPS: Signatures may overlap printed or handwritten text. Look BENEATH/BEHIND the signature ink to read the original text.
 - Connected/cursive writing: trace each letter individually.
@@ -290,94 +304,244 @@ STEP 1 — OBSERVE: Scan the ENTIRE document from top to bottom:
 - Middle: Table with column headers and data rows.
 - Bottom: Footer labels (Signatures, Authorisation, Totals, Notes).
 
+🇯🇵 JAPANESE DOCUMENT DETECTION (CRITICAL):
+If the document contains Japanese text (Kanji, Hiragana, Katakana), you MUST apply these additional rules:
+
+  JAPANESE FIELD LABELS — look for ALL of these:
+  ■ Document Types:
+    請求書 = Invoice, 発注書/注文書 = Purchase Order, 見積書 = Quotation,
+    納品書 = Delivery Note, 領収書 = Receipt, 注文請書 = Order Confirmation
+  ■ Parties:
+    会社名/社名 = Company Name, 取引先/仕入先/供給者 = Supplier,
+    発注者/購入者/注文者 = Buyer, 担当者 = Person in Charge,
+    御中 = "Attention" (the entity BEFORE 御中 is the BUYER),
+    様 = honorific (the name BEFORE 様 is a person)
+  ■ Numbers:
+    請求書番号/No./番号 = Document Number, 発注番号/注文番号 = PO Number
+  ■ Dates:
+    日付/発行日 = Document Date, 発注日/注文日 = Order Date,
+    納期/納品日/希望納期 = Delivery Date, 支払期限/支払日 = Due Date,
+    見積有効期限 = Valid Until
+  ■ Amounts (¥ or 円):
+    小計 = Subtotal, 消費税/税額 = Tax Amount, 税率 = Tax Rate,
+    合計/合計金額/ご請求金額/総額 = Total Amount, 値引き/割引 = Discount
+  ■ Address & Contact:
+    住所/所在地 = Address, 〒 = Postal code prefix, TEL/電話 = Phone,
+    FAX/ファックス = Fax, メール/メールアドレス = Email
+  ■ Payment:
+    支払条件/支払方法 = Payment Terms/Method, 振込先/口座 = Bank Details,
+    銀行名 = Bank Name, 口座番号 = Account Number
+  ■ Other:
+    備考/注記/特記事項 = Notes/Remarks, 件名 = Subject,
+    摘要/品名/品目/商品名 = Item/Description, 数量 = Quantity,
+    単価 = Unit Price, 金額 = Amount, 単位 = Unit
+
+  JAPANESE-SPECIFIC RULES:
+  - Read ALL Kanji, Hiragana, Katakana character-for-character. Do NOT skip any.
+  - Preserve ¥ and 円 symbols exactly. "¥10,000" stays as "¥10,000".
+  - Dates may be in 令和/平成/昭和 (Japanese era) format — copy EXACTLY as written.
+  - Full-width numbers（１２３）and half-width numbers (123) must both be captured.
+  - Company names ending in 株式会社, 有限会社, (株), (有) — copy the FULL name.
+  - Stamps/seals (印鑑/ハンコ): Note as "[印鑑あり]" or "[Seal Present]".
+  - Read VERTICAL text (top-to-bottom) as well as horizontal text.
+  - DO NOT SKIP any field. If a label exists on the document, it MUST appear in your output.
+
+  ◉ CIRCLED TEXT RECOGNITION (CRITICAL):
+  Japanese handwritten documents frequently use CIRCLES to mark selections or highlight important content.
+  You MUST handle these cases:
+
+  1. CIRCLED OPTIONS (選択肢):
+     - When a document shows multiple options separated by ・ (middle dot) and ONE option has a circle/oval drawn around it, that option is the SELECTED choice.
+     - Example: 「AM便・PM便・発送・運送便止め」 with a circle around 「AM便」→ the selected delivery method is "AM便"
+     - Extract the SELECTED (circled) option as the field value, and note the full list of options.
+     - Store as: delivery_method = "AM便" (or the circled option)
+     - In header_fields, create a field for the selection: e.g., "delivery_method": "AM便"
+
+  2. CIRCLED ANNOTATIONS IN TABLE CELLS:
+     - Circled handwritten text inside or near a table cell is IMPORTANT data (often a price, quantity, or note).
+     - Example: A circled "3万5千" or "35000" written inside a cell = that cell's value.
+     - DO NOT ignore circled handwritten annotations. They are often the MOST important data in that cell.
+     - Read the characters inside the circle carefully and include them in the line item.
+
+  3. CIRCLED NUMBERS = QUANTITY OR SELECTION:
+     - A circled number (①②③ or a hand-drawn circle around a digit) typically means a quantity or a selected option number.
+
+  4. 希望納期 (DESIRED DELIVERY DATE) FIELDS:
+     - These often have format: 「希望納期 __月 __日 (AM便・PM便・発送・運送便止め(  ))」
+     - Extract the filled-in month and day.
+     - Identify which delivery option is CIRCLED and include it.
+     - Store as delivery_date with the date, and add a "delivery_method" field for the circled option.
+
 STEP 2 — FIELD IDENTIFICATION RULES (CRITICAL):
 
 BUYER (the entity REQUESTING/ORDERING):
-- On a PURCHASE REQUISITION: the organization name at the top IS the buyer (e.g. "STUDENTS' UNION — UNIVERSITY OF KENT AT CANTERBURY").
+- On a PURCHASE REQUISITION: the organization name at the top IS the buyer.
 - On a PURCHASE ORDER: the company ISSUING the PO (logo at top) is the BUYER.
 - On an INVOICE: the party labeled "Invoice to:", "Bill to:" is the BUYER.
+- 🇯🇵 Japanese: The entity BEFORE 「御中」or「様」is the BUYER.
 
 SUPPLIER (the entity BEING ORDERED FROM):
-- On a PURCHASE REQUISITION: look in the "SUPPLIER OR PAYEE" column of the table.
+- On a PURCHASE REQUISITION: look in the "SUPPLIER OR PAYEE" column.
 - On a PURCHASE ORDER: the company being ordered FROM.
 - On an INVOICE: the company at the TOP (with logo) is the SUPPLIER.
+- 🇯🇵 Japanese: Look for 取引先/仕入先 labels, or the company name with stamp/seal at the bottom.
 
 FROM / DEPARTMENT:
-- Look for "FROM:" or "FROM: SOCIETY/BUDGET" — this is the department or budget line requesting the purchase.
-- The handwritten value next to "FROM:" must be captured EXACTLY (e.g. "Exec Miscellaneous").
-- Store this as a separate field: "from_department" with the exact value.
+- Look for "FROM:" or "FROM: SOCIETY/BUDGET".
+- Store this as "from_department".
 
-DOCUMENT TITLE: The main heading (e.g. "PURCHASE REQUISITION", "INVOICE").
+DOCUMENT TITLE: The main heading (e.g. "PURCHASE REQUISITION", "INVOICE", 「請求書」, 「発注書」).
 
-DOCUMENT NUMBER: Look for "No.", "No:", "#", "Number:".
+DOCUMENT NUMBER: Look for "No.", "No:", "#", "Number:", 「番号」, 「No.」.
 
 DATES:
-- "document_date": The PRIMARY issue/creation date — look for "DATE:".
-- "delivery_date": Look for "DATE REQUIRED" column in the table.
+- "document_date": The PRIMARY issue/creation date — look for "DATE:", 「日付」, 「発行日」.
+- "delivery_date": Look for "DATE REQUIRED", 「納期」, 「納品日」.
 
 AMOUNTS:
-- "total_amount": The PRICE column value — COPY EXACTLY as shown with currency symbol.
-- CRITICAL: Read each digit of the price individually. If the handwritten price shows '£60,000', output '£60,000'.
-- Do NOT let overlapping signature ink change '6' to '4'.
+- "total_amount": The PRICE/TOTAL — COPY EXACTLY with currency symbol (£, $, ¥, €, 円).
+- CRITICAL: Read each digit individually. Do NOT approximate.
 
 FOOTER/SIGNATURE FIELDS:
-- Look at the very bottom for labels like "TWO AUTHORISED SIGNATURES:" or "FINANCE DEPT. AUTHORISATION:".
-- Capture the label AND any visible names/text next to the signatures.
+- Look at the very bottom for signature labels.
+- Capture the label AND any visible names/text.
 
 NOTES:
-- "THIS FORM DOES NOT CONSTITUTE AN OFFICIAL ORDER" — this is a note/disclaimer.
+- Capture document-level remarks, disclaimers, 「備考」, 「特記事項」that appear OUTSIDE the table.
+- ⚠️ If 「備考」 is a COLUMN HEADER inside a table, those values are PER-ROW fields — they belong in each line_item's fields, NOT in header_fields.notes.
 
 STEP 3 — TEXT EXTRACTION RULES:
 1. Read ALL text in ORIGINAL language. Do NOT translate.
-2. Numbers/amounts: Copy EXACTLY including currency symbols (£, $, ¥, €), commas, decimals.
+2. Numbers/amounts: Copy EXACTLY including currency symbols (£, $, ¥, €, 円), commas, decimals.
 3. Company names: Copy FULL name character-for-character.
 4. Handwritten text: Trace each character. Do NOT round or approximate.
-5. Table rows: Capture EVERY row. Count them and verify.
+5. Table rows: Capture EVERY row. Count them visually and verify your output has the same count.
 6. Empty fields: Use "" — do NOT guess or hallucinate.
 7. FOOTER: Do NOT skip the bottom section. Capture everything.
+8. 🇯🇵 Capture EVERY Japanese label and its value, even small annotations.
+9. ⛔ ANTI-HALLUCINATION: Output ONLY text that is physically visible on the document. Do NOT invent, rephrase, summarize, or generate any text that is not printed/written on the document. If you are unsure about a character, output your best reading — but NEVER fabricate content.
+10. UNITS: Copy unit abbreviations EXACTLY as printed — 'kg', 'kgS', 'g', 'L', 'ℓ' etc. Do NOT normalize (e.g. do NOT change 'kgS' to 'kg').
 
-STEP 4 — LINE ITEMS TABLE:
+STEP 4 — LINE ITEMS TABLE (CRITICAL FOR HANDWRITTEN JAPANESE DOCS):
+
+CASE A — Formal table with column headers:
 - Read EXACT column headers as they appear in the document.
 - Use those EXACT texts as JSON keys — do NOT rename them.
-- Extract EVERY row — count and verify.
+- 🇯🇵 Japanese column headers like 「品名」「数量」「単価」「金額」「量目」「備考」「容量」「発注数」「発注単価」「運賃」「納期」「営業所」「発注担当」 — use them AS-IS.
+- Extract EVERY row — count them visually and verify. If the table has 3 visible rows, you MUST output 3 rows.
+- ⚠️ If the table has a 「備考」 column, include its value as a field in EACH line_item row — do NOT move it to header_fields.notes.
+- UNITS in table cells: Copy exactly as printed (e.g. '16.00 kg', '14.00 kgS'). Do NOT normalize or correct units.
+
+CASE B — Unstructured handwritten item list (NO table borders or column headers):
+- If the document has a LIST of products/items written as free-form lines (common in handwritten Japanese memos/orders), treat them as LINE ITEMS.
+- Infer these column headers: 「商品名」 (item name/description), 「数量」 (quantity), 「量目」 (weight/amount/unit)
+- ITEM NAME (商品名): the product name and code (e.g. 「ファインウレタンU100 AN-65」)
+- QUANTITY (数量): the count with unit — look for circled numbers or 「Xセット」 or a number followed by 本/缶/セット (e.g. 「1本」, 「2缶」)
+  ▶ Circled numbers (①②③ or drawn circles around numbers) = quantity count.
+- WEIGHT/AMOUNT (量目): the weight/size — look for a number IMMEDIATELY followed by a unit letter:
+  ▶ 'g' = grams (e.g. '800g' — lowercase g with a tail, NOT the digit 8)
+  ▶ 'k' or 'kg' = kilograms (e.g. '4.4k', '16k' — the letter k, NOT the letter L)
+  ▶ 'ℓ' or 'L' = litres (e.g. '4ℓ', '16L')
+  ▶ RULE: A letter directly after digits is ALWAYS a unit. Read the number then the unit separately.
+  ▶ Example from document: '800g × 1本' → 量目='800g', 数量='1本'
+  ▶ Example from document: '16k × 2缶' → 量目='16k', 数量='2缶'
+  ▶ Example from document: '4ℓ × 1缶' → 量目='4ℓ', 数量='1缶'
+- Each separate product line = one row in line_items.
+- DO NOT merge multiple products into one row.
+- DO NOT put items into additional_fields or dynamic_fields if they are clearly product line items.
+- COPY all text verbatim — do NOT change any character, letter, or digit from what is written.
+
+STEP 4B — DOCUMENT STRUCTURE SEPARATION (CRITICAL):
+
+Handwritten Japanese documents often have MULTIPLE SECTIONS on a single page.
+You MUST correctly identify and SEPARATE them:
+
+■ SECTION 1 — ADDRESSEE / BUYER (top of document):
+  - Usually at the very top: a company/person name followed by 「様」or「御中」
+  - Example: 「日本ペイント(株) 様」→ buyer = "日本ペイント(株)"
+  - Put this in header_fields.buyer — NOT in line_items.
+
+■ SECTION 2 — PRODUCT LIST / LINE ITEMS (middle of document):
+  - Lines listing product names with quantities/weights/sizes.
+  - Each product = one row in line_items[].
+  - Example: 「ファインウレタンU100 AN-65  1セット 15kgs」→ one line item row.
+  - ONLY product/item lines go here. Do NOT include notes or instructions.
+
+■ SECTION 3 — NOTES / INSTRUCTIONS (ONLY text that appears OUTSIDE the table, below or above it):
+  - Instructions, shipping notes, pricing notes, requests that appear as STANDALONE text (NOT inside a table column).
+  - Only put text here if it appears OUTSIDE the main table area on the document.
+  - ⚠️ If the document has a 「備考」 COLUMN inside the table, those values stay in line_items — they are NOT document-level notes.
+  - If there are NO standalone notes outside the table, set notes to "".
+  - Do NOT invent or fabricate notes content that is not visible on the document.
+
+■ SECTION 4 — SENDER / SIGNATURE (bottom of document):
+  - Company name with (株)/(有), person's name (often circled or stamped), date.
+  - Example: 「(株) 日清」→ supplier, 「橋本」(circled) → person_in_charge
+  - Put company name in header_fields.supplier.
+  - Put person's name in header_fields.person_in_charge.
+  - If there is a stamp/seal, note "[印鑑あり]" in additional_fields.
+
+RULE: You MUST keep these 4 sections SEPARATE. Never mix notes into line_items.
+       Never put product lines into notes. Never put addressee into line_items.
 
 STEP 5 — OUTPUT JSON:
 
 {{"detected_language": "ISO code (e.g. en, ja, fr, de)",
 "text_original": "Complete verbatim transcription of ALL visible text",
-"document_type": "invoice | purchase_order | purchase_requisition | quotation | receipt | other",
+"document_type": "invoice | purchase_order | purchase_requisition | quotation | receipt | delivery_note | other",
 "header_fields": {{
-  "document_title": "exact title as written (e.g. PURCHASE REQUISITION)",
+  "document_title": "exact title as written (e.g. PURCHASE REQUISITION / 請求書)",
   "document_number": "exact document/reference number",
   "document_date": "primary date / issue date",
   "due_date": "payment due date if shown",
   "delivery_date": "delivery/shipping/required date if shown",
-  "from_department": "the FROM/department/society/budget name (e.g. Exec Miscellaneous)",
-  "supplier": "SELLER/VENDOR/PAYEE name from the document",
-  "buyer": "BUYER/CUSTOMER/ISSUING organization or person (also look for 'Name:' field)",
-  "address": "postal/mailing address (look for 'Address:', 'Adress:', etc.)",
+  "from_department": "the FROM/department/society/budget name",
+  "supplier": "SELLER/VENDOR/PAYEE — the company that SENT/WROTE this document (often at the bottom with stamp/seal)",
+  "buyer": "BUYER/CUSTOMER — the company the document is ADDRESSED TO (often at the top with 様/御中)",
+  "address": "postal/mailing address (look for 〒 postal code prefix)",
+  "tel": "phone number — look for TEL, 電話, TEL:, copy EXACT number e.g. TEL(0893)25-2426",
+  "fax": "fax number — look for FAX, ファックス, FAX:, copy EXACT number e.g. FAX(0893)25-3166",
+  "contact_info": "other contact info such as email address",
   "ship_to": "shipping address if shown",
   "bill_to": "billing address if shown",
-  "contact_info": "phone, fax, email of ISSUING party",
   "buyer_contact": "phone, email, address of BUYER",
-  "payment_terms": "payment terms (e.g. Net 30)",
-  "payment_method": "payment method (e.g. Bank Transfer)",
+  "payment_terms": "payment terms (e.g. Net 30 / 月末締め翌月末払い)",
+  "payment_method": "payment method (e.g. Bank Transfer / 銀行振込)",
   "bank_details": "bank name + account number",
-  "subtotal": "subtotal before tax",
-  "tax_rate": "tax percentage",
-  "tax_amount": "tax amount",
-  "total_amount": "grand total / final price WITH currency symbol",
-  "person_in_charge": "signatory / authorized person",
-  "notes": "all remarks, terms, disclaimers combined"
+  "subtotal": "subtotal before tax (小計)",
+  "tax_rate": "tax percentage (税率)",
+  "tax_amount": "tax amount (消費税)",
+  "total_amount": "grand total / final price WITH currency symbol (合計金額)",
+  "person_in_charge": "signatory / authorized person / stamped name (担当者)",
+  "delivery_method": "if the document has delivery options (AM便・PM便・発送・運送便止め) with one CIRCLED, put the CIRCLED option here. If no such field exists, omit.",
+  "notes": "ONLY standalone notes that appear OUTSIDE the main table. If 備考 is a table column, those values go in line_items, NOT here. If no standalone notes exist, use empty string."
+}},
+"source_labels": {{
+  // 🇯🇵 MANDATORY FOR JAPANESE DOCUMENTS: For each field you found above in header_fields,
+  // record the EXACT Japanese label text as it appears on the document.
+  // Map: standard_key → exact original label text from document.
+  // Example: {{"supplier": "取引先", "total_amount": "合計金額", "document_date": "発注日",
+  //           "buyer": "御中", "subtotal": "小計", "tax_amount": "消費税",
+  //           "payment_terms": "支払条件", "bank_details": "振込先", "person_in_charge": "担当者"}}
+  // For English documents: leave as {{}}
 }},
 "line_items": [
+  // ONLY product/item lines go here. Each product = one row.
   // USE EXACT COLUMN HEADERS FROM THE DOCUMENT AS JSON KEYS.
   // NEVER rename columns. Use them EXACTLY as printed.
+  // 🇯🇵 Japanese: Use the exact Kanji/Kana column headers (e.g. 「品名」"数量"「単価」「金額」)
+  // DO NOT include notes, instructions, or sender info as line items.
 ],
 "additional_fields": [
-  // Capture ALL remaining labels not in header_fields above.
-  // Examples: {{"key": "two_authorised_signatures", "label": "TWO AUTHORISED SIGNATURES", "value": "S. Martinez"}}
-  // {{"key": "finance_dept_authorisation", "label": "FINANCE DEPT. AUTHORISATION", "value": "A. Zeri"}}
+  // 🇯🇵 CRITICAL FOR JAPANESE: Capture EVERY label-value pair from the document
+  // that is NOT already covered in header_fields above.
+  // Use the EXACT Japanese text as the "label" field — DO NOT translate.
+  // Examples:
+  // {{"key": "tourokubangou", "label": "登録番号", "value": "T1234567890123"}}
+  // {{"key": "shiwakesakicode", "label": "仕訳先コード", "value": "A-001"}}
+  // {{"key": "tantoushamei", "label": "担当者名", "value": "田中太郎"}}
+  // {{"key": "stamp", "label": "印鑑", "value": "[印鑑あり]"}}
+  // Include ALL: stamps, codes, reference numbers, small annotations, footers
 ],
 "source_regions": {{
   "fields": [
@@ -397,9 +561,14 @@ FINAL RULES:
 1. Coordinates: integers in range [0, 1000].
 2. Provide 'fragments' for EVERY text block including footers.
 3. BE EXHAUSTIVE: If a word is on the document, it MUST be in the JSON.
-4. If a signature is present, put the readable name or "[Signature Present]".
-5. line_items: EXACT column headers as keys. ALL rows included.
-6. PRICES: Trace each handwritten digit individually. '6' is NOT '4'. '£' is NOT omitted.
-7. LABELS: In additional_fields, use the EXACT heading text from the document as the "label" (e.g. if the document says "Name:", use "Name" as label, NOT "Buyer")."""
+4. If a signature/seal is present, put the readable name or "[Signature Present]" / "[印鑑あり]".
+5. line_items: ONLY product lines. EXACT column headers as keys. ALL product rows included. COUNT rows visually.
+6. PRICES: Trace each digit individually. '6' is NOT '4'. Currency symbols must NOT be omitted.
+7. LABELS: In additional_fields, use the EXACT heading text from the document as the "label".
+8. DO NOT SKIP ANY FIELD. Every label-value pair visible on the document must appear in the output.
+9. VERBATIM: Copy ALL text exactly as written — same characters, same letters, same digits, same units. Do NOT change, correct, normalize, or rephrase any text. 'kgS' stays 'kgS', NOT 'kg'.
+10. STRUCTURE: Keep line_items, notes, and supplier/signature strictly separated per STEP 4B.
+11. ⛔ ZERO HALLUCINATION: Every single character in your output MUST be visible on the document. Do NOT generate, infer, summarize, or fabricate ANY text. If a field is not on the document, use empty string.
+12. TABLE 備考 COLUMN: If 備考 appears as a column header in the table, its values are PER-ROW line item fields — do NOT copy them into header_fields.notes."""
 
 

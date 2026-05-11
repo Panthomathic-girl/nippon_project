@@ -20,6 +20,7 @@ from utils.translator import translate_to_english
 from utils.classifier import classify_document
 from utils.field_schema import build_dynamic_field_payload
 from utils.glossary import apply_glossary_to_dict
+from utils.ocr_postprocessor import postprocess_extraction
 from data_ingestion.parsers.parser_factory import get_parser
 from uuid import UUID
 
@@ -99,7 +100,7 @@ async def process_document(db: Session, doc_id: UUID, target_language: str = "En
             file_type=document.file_type,
             status="parsed",
             category=document.category,
-            upload_source=document.upload_source or "manual",
+            upload_source=getattr(document, 'upload_source', 'manual') or "manual",
             message="Document already processed.",
         )
 
@@ -109,7 +110,7 @@ async def process_document(db: Session, doc_id: UUID, target_language: str = "En
         original_filename=document.original_filename,
         ext=document.file_type,
         target_language=target_language,
-        upload_source=document.upload_source or "manual",
+        upload_source=getattr(document, 'upload_source', 'manual') or "manual",
         existing_document=document,
     )
 
@@ -207,6 +208,9 @@ async def _process_document_pipeline(
         # Apply glossary corrections to field values
         field_payload = apply_glossary_to_dict(field_payload)
 
+        # Apply post-processing validation (unit consistency, anti-hallucination)
+        field_payload = postprocess_extraction(field_payload)
+
         parsed_dict["normalized_fields"] = field_payload["normalized_fields"]
         parsed_dict["dynamic_fields"] = field_payload["dynamic_fields"]
         parsed_dict["field_schema"] = field_payload["field_schema"]
@@ -239,7 +243,7 @@ async def _process_document_pipeline(
             file_type=ext,
             status="parsed",
             category=category,
-            upload_source=document.upload_source or upload_source,
+            upload_source=getattr(document, 'upload_source', upload_source) or upload_source,
             message=f"Document classified as: {category.replace('_', ' ').title()}",
         )
     except Exception as e:
@@ -251,17 +255,103 @@ async def _process_document_pipeline(
 
 
 async def get_document(db: Session, doc_id: UUID):
-    return db.query(Document).filter(Document.id == doc_id).first()
+    from database.session import _column_exists, engine
+    
+    base_cols = [
+        Document.id,
+        Document.original_filename,
+        Document.file_type,
+        Document.mime_type,
+        Document.file_size_bytes,
+        Document.upload_path,
+        Document.raw_content,
+        Document.status,
+        Document.category,
+        Document.classification_confidence,
+        Document.classification_reason,
+        Document.error_message,
+        Document.created_at,
+        Document.updated_at,
+    ]
+    
+    has_upload_source = False
+    try:
+        with engine.connect() as conn:
+            has_upload_source = _column_exists(conn, "documents", "upload_source")
+    except Exception:
+        pass
+    
+    if has_upload_source:
+        base_cols.insert(8, Document.upload_source)
+    
+    row = (
+        db.query(*base_cols)
+        .filter(Document.id == doc_id)
+        .first()
+    )
+    
+    if row is None:
+        return None
+    
+    d = dict(row._mapping)
+    if "upload_source" not in d or d["upload_source"] is None:
+        d["upload_source"] = "manual"
+    # Also include upload_path for file serving endpoints
+    if "upload_path" not in d:
+        d["upload_path"] = None
+    return type("DocumentRow", (), d)()
 
 
 async def list_documents(db: Session, skip: int = 0, limit: int = 100):
-    return (
-        db.query(Document)
+    # Explicitly select only the columns that definitely exist in the DB.
+    # upload_source is deferred and may not be present yet if migration hasn't run.
+    from database.session import _column_exists, engine
+    
+    base_cols = [
+        Document.id,
+        Document.original_filename,
+        Document.file_type,
+        Document.mime_type,
+        Document.file_size_bytes,
+        Document.raw_content,
+        Document.status,
+        Document.category,
+        Document.classification_confidence,
+        Document.classification_reason,
+        Document.error_message,
+        Document.created_at,
+        Document.updated_at,
+    ]
+    
+    # Dynamically include upload_source only if the column exists
+    has_upload_source = False
+    try:
+        with engine.connect() as conn:
+            has_upload_source = _column_exists(conn, "documents", "upload_source")
+    except Exception:
+        pass
+    
+    if has_upload_source:
+        base_cols.insert(7, Document.upload_source)  # after status
+    
+    rows = (
+        db.query(*base_cols)
         .order_by(Document.created_at.desc())
         .offset(skip)
         .limit(limit)
         .all()
     )
+    
+    # Convert rows to dicts for Pydantic serialization
+    results = []
+    for row in rows:
+        d = dict(row._mapping)
+        # Ensure upload_source always has a value
+        if "upload_source" not in d or d["upload_source"] is None:
+            d["upload_source"] = "manual"
+        results.append(d)
+    
+    return results
 
 
 async def delete_document(db: Session, doc_id: UUID) -> bool:

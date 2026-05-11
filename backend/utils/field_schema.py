@@ -52,6 +52,8 @@ STANDARD_FIELD_DEFS = {
         "document_title": "Document Title",
         "from_department": "From (Department/Society)",
         "contact_info": "Contact Info",
+        "tel": "TEL",
+        "fax": "FAX",
         "buyer_contact": "Buyer Contact",
         "person_in_charge": "Person In Charge",
         "subtotal": "Subtotal",
@@ -63,6 +65,7 @@ STANDARD_FIELD_DEFS = {
         "payment_terms": "Payment Terms",
         "bank_details": "Bank Details",
         "address": "Address",
+        "delivery_method": "Delivery Method",
         "notes": "Notes",
     },
     "purchase_order": {
@@ -120,10 +123,13 @@ FIELD_ALIASES = {
     "document_number": ["document_number", "reference_number", "reference no", "ref_number"],
     "document_title": ["document_title", "title"],
     "from_department": ["from_department", "from_society_budget", "from_society", "from_budget", "from", "department", "society_budget"],
-    "contact_info": ["contact_info", "contact", "phone", "fax", "email"],
+    "contact_info": ["contact_info", "contact", "phone", "email"],
+    "tel": ["tel", "telephone", "tel_number", "phone_number", "denwa", "tel_no"],
+    "fax": ["fax", "facsimile", "fax_number", "fax_no", "fakkusu"],
     "buyer_contact": ["buyer_contact", "customer_contact"],
     "person_in_charge": ["person_in_charge", "authorized_person", "signatory", "approved_by", "prepared_by"],
     "address": ["address", "adress", "addr", "mailing_address", "postal_address", "company_address"],
+    "delivery_method": ["delivery_method", "delivery_type", "shipping_method", "haitatsu_houhou", "nouhin_houhou"],
 }
 
 
@@ -699,13 +705,29 @@ async def _ai_extract_fields(parsed_dict: dict[str, Any], category: str, file_ty
 
     # Only include glossary for Japanese documents
     detected_lang = (parsed_dict.get("language") or metadata.get("detected_language") or "").lower()
+    is_japanese_doc = detected_lang in ("ja", "jp", "japanese")
     glossary_section = ""
-    if detected_lang in ("ja", "jp", "japanese"):
+    if is_japanese_doc:
         glossary_section = build_glossary_prompt_section()
     
     # Instruction focuses on high-accuracy native extraction
     value_instruction = '- Extract ALL values in their ORIGINAL language exactly as they appear in the document. Do NOT translate. Preserving character-for-character fidelity is mandatory for 100% accuracy.'
     company_instruction = '- Company names: Use the official name as written in the document. Do NOT normalize or translate.'
+
+    # Japanese-specific label instruction
+    label_instruction = ''
+    if is_japanese_doc:
+        label_instruction = '''
+🇯🇵 JAPANESE DOCUMENT — MANDATORY LABEL RULES:
+- The "label" field for EVERY extracted field MUST be the EXACT Japanese text from the document.
+  Example: if document shows "取引先", use "取引先" as label (NOT "Supplier").
+  Example: if document shows "合計金額", use "合計金額" as label (NOT "Total Amount").
+  Example: if document shows "発注日", use "発注日" as label (NOT "Order Date").
+- For dynamic_fields: use the EXACT Japanese label text from the document — NEVER translate.
+- If you cannot find the original Japanese label, use the most accurate Japanese term.
+- Extract EVERY field visible on the document into either normalized_fields or dynamic_fields.
+  DO NOT skip any field. Every label-value pair on the document must appear in the output.
+'''
 
     prompt = f"""You are a high-precision data extraction engine for business documents.
 Your goal is 100% ACCURACY in converting unstructured content into structured JSON.
@@ -713,40 +735,36 @@ Your goal is 100% ACCURACY in converting unstructured content into structured JS
 FIELD IDENTIFICATION RULES (CRITICAL):
 
 SUPPLIER vs BUYER:
-- On an INVOICE: the company at the TOP (with logo/letterhead) is the SUPPLIER (seller). The party labeled "Invoice to:", "Bill to:", "Customer:" is the BUYER.
+- On an INVOICE: the company at the TOP (with logo/letterhead) is the SUPPLIER (seller). The party labeled "Invoice to:", "Bill to:", "Customer:", 「御中」, 「様」 is the BUYER.
 - On a PURCHASE ORDER/REQUISITION: the company ISSUING the document (logo at top) is the BUYER. The company being ordered FROM is the SUPPLIER.
+- 🇯🇵 Japanese: Entity BEFORE 「御中」 or 「様」 = BUYER. Entity with stamp/seal at bottom = SUPPLIER.
 - Copy FULL company/person names exactly as written.
 
 DATES:
-- "document_date": The PRIMARY issue/creation date.
-- "delivery_date": Delivery/shipping/required date (look for "DATE REQUIRED", "Delivery Date").
-- Copy dates exactly as written.
-
-FROM / DEPARTMENT:
-- Look for "FROM:" or "FROM: SOCIETY/BUDGET" — capture the handwritten value next to it EXACTLY.
-- Use key "from_department" for this field.
+- "document_date": The PRIMARY issue/creation date. 🇯🇵 Look for 日付、発行日、発注日.
+- "delivery_date": Delivery/shipping/required date. 🇯🇵 Look for 納期、納品日、希望納期.
+- Copy dates exactly as written (including Japanese era format e.g. 令和6年).
 
 AMOUNTS:
-- "total_amount": The FINAL/GRAND total or total price.
-- CRITICAL FOR HANDWRITTEN PRICES: Read each digit individually. '6' has a curved loop — do NOT misread as '4'.
-- Copy with currency symbols exactly (e.g. "£60,000", "$8,798", "¥10,000").
+- "total_amount": The FINAL/GRAND total. 🇯🇵 Look for 合計、合計金額、ご請求金額、総額.
+- Copy with currency symbols exactly (e.g. "£60,000", "¥8,798", "¥10,000").
 
 FOOTER & SIGNATURES:
-- Look for labels at the bottom like "TWO AUTHORISED SIGNATURES", "FINANCE DEPT. AUTHORISATION", "PREPARED BY", "APPROVED BY".
-- Extract these as DYNAMIC FIELDS if they are present.
-- Use the exact label as the field name.
+- 🇯🇵 Look for 印鑑、ハンコ、払い　0証明、承認欄 at the bottom.
+- Extract ALL footer fields as dynamic_fields.
+{label_instruction}
 
 Rules:
 1. {value_instruction}
 2. {company_instruction}
-3. Standard keys use: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, payment_terms, total_amount, subtotal, tax_rate, tax_amount, payment_method, bank_details, notes, document_number, document_date, document_title, from_department, contact_info, buyer_contact, person_in_charge, address.
-4. LABELS: For the "label" field, use the EXACT heading text from the source document. For example, if the document says "Name:", use "Name" as the label (NOT "Buyer"). If the document says "Adress:", use "Adress" as the label. Always preserve the original document heading.
+3. Standard keys: po_number, invoice_number, supplier, buyer, order_date, invoice_date, delivery_date, due_date, ship_to, bill_to, payment_terms, total_amount, subtotal, tax_rate, tax_amount, payment_method, bank_details, notes, document_number, document_date, document_title, from_department, contact_info, buyer_contact, person_in_charge, address, delivery_method.
+4. LABELS: Use the EXACT heading text from the source document as the "label". 🇯🇵 For Japanese docs, ALWAYS use the Japanese label text — NEVER translate to English.
 5. Product names/codes: Extract EXACTLY as written. Do NOT transliterate or translate.
-6. line_items: Extract EVERY row from the table. Use the EXACT column headers from the document as keys in both "fields" and "raw_row". Do NOT rename column headers. Count the rows and make sure ALL rows are included.
-7. Numbers: Preserve exact formatting — "£60,000" stays as "£60,000".
+6. line_items: Extract EVERY row. Use EXACT column headers as keys in both "fields" and "raw_row". Do NOT rename columns.
+7. Numbers: Preserve exact formatting — "¥60,000" stays as "¥60,000", "¥10,000" stays as "¥10,000".
 8. The "summary" field should be written in {target_language}.
-9. Report TRUE confidence (50-100) based on OCR quality and field identification certainty.
-9. RETURN ONLY VALID JSON.
+9. Report TRUE confidence (50-100).
+10. RETURN ONLY VALID JSON.
 {glossary_section}
 
 JSON format:
@@ -754,10 +772,10 @@ JSON format:
   "normalized_fields": [
     {{
       "key": "invoice_number",
-      "label": "Invoice Number",
-      "value": "12345",
-      "value_original": "12345",
-      "value_english": "12345",
+      "label": "請求書番号",
+      "value": "INV-2024-001",
+      "value_original": "INV-2024-001",
+      "value_english": "INV-2024-001",
       "confidence": 95,
       "source": "ai_schema",
       "is_dynamic": false,
@@ -766,23 +784,23 @@ JSON format:
   ],
   "dynamic_fields": [
     {{
-      "key": "two_authorised_signatures",
-      "label": "TWO AUTHORISED SIGNATURES",
-      "value": "[Signature Present]",
-      "value_original": "[Signature Present]",
-      "value_english": "[Signature Present]",
+      "key": "furikomi_saki",
+      "label": "振込先",
+      "value": "サンプル銀行 東京支店 普通口座 1234567",
+      "value_original": "サンプル銀行 東京支店 普通口座 1234567",
+      "value_english": "サンプル銀行 東京支店 普通口座 1234567",
       "confidence": 90,
       "source": "ai_schema",
       "is_dynamic": true,
       "data_type": "string"
     }},
     {{
-      "key": "finance_dept_authorisation",
-      "label": "FINANCE DEPT. AUTHORISATION",
-      "value": "A. Zeri",
-      "value_original": "A. Zeri",
-      "value_english": "A. Zeri",
-      "confidence": 90,
+      "key": "torokubango",
+      "label": "登録番号",
+      "value": "T1234567890123",
+      "value_original": "T1234567890123",
+      "value_english": "T1234567890123",
+      "confidence": 95,
       "source": "ai_schema",
       "is_dynamic": true,
       "data_type": "string"
@@ -791,8 +809,8 @@ JSON format:
   "line_items": [
     {{
       "row_number": 1,
-      "fields": {{"NO": "1", "DESCRIPTION": "Logo Design", "QTY": "5", "PRICE": "$100", "TOTAL": "$500"}},
-      "raw_row": {{"NO": "1", "DESCRIPTION": "Logo Design", "QTY": "5", "PRICE": "$100", "TOTAL": "$500"}},
+      "fields": {{"\u54c1\u540d": "\u30b5\u30f3\u30d7\u30eb\u5546\u54c1", "\u6570\u91cf": "5", "\u5358\u4fa1": "\u00a510,000", "\u91d1\u984d": "\u00a550,000"}},
+      "raw_row": {{"\u54c1\u540d": "\u30b5\u30f3\u30d7\u30eb\u5546\u54c1", "\u6570\u91cf": "5", "\u5358\u4fa1": "\u00a510,000", "\u91d1\u984d": "\u00a550,000"}},
       "confidence": 95,
       "source": "ai_schema"
     }}
@@ -801,14 +819,48 @@ JSON format:
 }}
 
 CRITICAL LINE ITEMS RULES:
-- Use the EXACT column header text from the document as the JSON keys in "fields" and "raw_row"
-- Do NOT rename or normalize column names.
-- Extract ALL rows from the table — count them and verify the count
+CASE A — Formal table with column headers:
+- Use the EXACT column header text from the document as the JSON keys in "fields" and "raw_row".
+- 🇯🇵 Japanese columns (品名, 数量, 単価, 金額, 量目, 備考) must be used AS-IS — do NOT rename.
+- Extract ALL rows from the table — count them and verify the count.
+
+CASE B — Unstructured handwritten item list (no table borders):
+- If the document content contains a list of products/items written as free-form lines (common in Japanese handwritten memos), treat them as line_items.
+- Use inferred columns: 「商品名」= item name+code, 「数量」= quantity (e.g. 1セット, 2), 「量目」= weight/amount (e.g. 15kgs, 5kgs)
+- Circled numbers in handwritten docs = quantity. Each product line = one row.
+- DO NOT put product line items into dynamic_fields.
+
+DOCUMENT STRUCTURE SEPARATION (CRITICAL FOR HANDWRITTEN JAPANESE DOCS):
+Handwritten Japanese documents often have MULTIPLE SECTIONS on one page.
+You MUST correctly separate them:
+
+■ SECTION 1 — ADDRESSEE / BUYER (top of document):
+  - Company/person name + 「様」or「御中」→ put in normalized_fields as "buyer"
+  - Example: 「日本ペイント(株) 様」→ buyer = "日本ペイント(株)"
+  - Do NOT put this in line_items.
+
+■ SECTION 2 — PRODUCT LIST (middle of document):
+  - Lines with product names + quantities/weights → put in line_items[]
+  - ONLY product/item lines go here. Each product = one row.
+
+■ SECTION 3 — NOTES / INSTRUCTIONS (below products):
+  - Free-form text that is NOT a product: instructions, shipping notes, pricing notes, requests.
+  - Example: 「9/16 出荷分の追加色」「工事特価 No.000Mとして」「会社入 お願いします」
+  - ALL of this goes into normalized_fields as "notes" — one combined string.
+  - Do NOT put notes into line_items or dynamic_fields.
+
+■ SECTION 4 — SENDER / SIGNATURE (bottom of document):
+  - Company name with (株)/(有) → normalized_fields "supplier"
+  - Person's name (often circled/stamped) → normalized_fields "person_in_charge"
+  - Stamp/seal → dynamic_fields with label "印鑑"
+
+RULE: NEVER mix sections. Product lines → line_items ONLY. Notes → "notes" field ONLY. Sender → supplier/person_in_charge ONLY.
 
 CRITICAL FIELD IDENTIFICATION:
-- Supplier and buyer MUST follow the identification rules above based on document type
-- All amounts must be copied with exact formatting and currency symbols (e.g. £60,000)
-- All footer signature labels MUST be captured in dynamic_fields.
+- Supplier and buyer MUST follow the identification rules above based on document type.
+- All amounts must be copied with exact formatting and currency symbols.
+- ALL footer/signature/seal labels MUST be captured in dynamic_fields.
+- VERBATIM: Copy ALL text exactly as written. Do NOT change any character, letter, or digit.
 
 Document content:
 {json.dumps(prompt_payload, ensure_ascii=False)}"""
@@ -1032,6 +1084,25 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
     standard_defs = _standard_field_keys(category)
     is_english_target = target_language.lower().strip() == "english"
 
+    # ── Detect Japanese documents ──
+    detected_lang = (
+        parsed_dict.get("language")
+        or metadata.get("detected_language")
+        or extracted_json.get("detected_language")
+        or ""
+    ).lower()
+    is_japanese = detected_lang in ("ja", "jp", "japanese")
+
+    # ── Extract source_labels from OCR output (maps standard_key → original Japanese label) ──
+    # e.g. {"supplier": "取引先", "total_amount": "合計金額", "document_date": "発注日"}
+    source_labels: dict[str, str] = {}
+    if is_japanese:
+        raw_source_labels = extracted_json.get("source_labels", {}) or {}
+        if isinstance(raw_source_labels, dict):
+            for sk, lbl in raw_source_labels.items():
+                if sk and lbl and isinstance(lbl, str) and lbl.strip():
+                    source_labels[_slugify_key(str(sk))] = lbl.strip()
+
     normalized_fields: list[dict[str, Any]] = []
     dynamic_fields: list[dict[str, Any]] = []
     consumed_dynamic_keys: set[str] = set()
@@ -1075,10 +1146,13 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
                 if not any(field["key"] == standard_key for field in normalized_fields):
                     # Apply glossary correction only for English target
                     corrected_value = apply_glossary_to_text(str(value)) if isinstance(value, str) and is_english_target else value
+                    # 🇯🇵 For Japanese docs: use the original Japanese label from OCR (e.g. "取引先")
+                    # For English docs: use the standard English label (e.g. "Supplier")
+                    display_label = source_labels.get(standard_key, standard_defs[standard_key]) if is_japanese else standard_defs[standard_key]
                     normalized_fields.append(
                         _build_field_object(
                             standard_key,
-                            standard_defs[standard_key],
+                            display_label,
                             corrected_value,
                             base_confidence,
                             source_name,
@@ -1162,12 +1236,27 @@ async def build_dynamic_field_payload(parsed_dict: dict[str, Any], category: str
         )
         consumed_dynamic_keys.add(slug_key)
 
-    # Skip AI field extraction when OCR already provided good structured data
-    # This saves ~30s by avoiding a redundant LLM call
-    if base_confidence >= 85 and len(normalized_fields) >= 3:
-        print(f"  ⚡ Skipping AI field extraction (OCR confidence {base_confidence}%, {len(normalized_fields)} fields already extracted)")
+    # ── Decide whether to run the SECOND AI extraction call ──
+    # The Vision OCR (Step 1) already extracts header_fields, line_items, additional_fields.
+    # The code above already maps those into normalized_fields and dynamic_fields.
+    # The AI field extraction is a REDUNDANT second pass that adds ~20-25 seconds.
+    #
+    # SKIP the second AI call when the OCR already provided sufficient structured data:
+    # - For ANY language: skip when confidence >= 70% AND we have >= 2 normalized fields
+    #   AND we have line_items from OCR (meaning the OCR prompt extracted everything).
+    # - Only fall back to AI extraction when OCR data is poor/missing.
+    ocr_has_line_items = bool(extracted_json.get("line_items"))
+    ocr_has_fields = len(normalized_fields) >= 2
+    ocr_confidence_ok = base_confidence >= 70
+
+    if ocr_confidence_ok and ocr_has_fields and ocr_has_line_items:
+        print(f"  ⚡ Skipping AI field extraction (OCR confidence {base_confidence}%, {len(normalized_fields)} fields, {len(extracted_json.get('line_items', []))} line items already extracted)")
+        ai_payload = {}
+    elif ocr_confidence_ok and ocr_has_fields:
+        print(f"  ⚡ Skipping AI field extraction (OCR confidence {base_confidence}%, {len(normalized_fields)} fields already extracted — no line items needed)")
         ai_payload = {}
     else:
+        print(f"  🔄 Running AI field extraction (OCR confidence {base_confidence}%, {len(normalized_fields)} fields — need more data)")
         ai_payload = await _ai_extract_fields(parsed_dict, category, file_type, target_language=target_language)
     ai_normalized = _sanitize_ai_normalized_fields(
         [field for field in ai_payload.get("normalized_fields", []) if isinstance(field, dict)],

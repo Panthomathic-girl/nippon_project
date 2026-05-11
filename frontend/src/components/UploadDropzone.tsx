@@ -39,7 +39,7 @@ export function UploadDropzone({ onFilesSelected }: UploadDropzoneProps) {
           <h3 className="text-xl font-semibold text-ink">Drag & drop your documents here</h3>
           <p className="mt-2 text-sm text-mist/70">or click to browse files</p>
           <p className="mt-5 text-xs font-medium text-mist/40">
-            PDF, Images, Word, Excel, CSV, XML, EDI up to 50MB
+            PDF, Images up to 50MB
           </p>
         </div>
       </button>
